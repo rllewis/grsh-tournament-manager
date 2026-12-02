@@ -92,6 +92,7 @@ $grsh_includes = [
     'class-grsh-welcome-packet.php',  // Print-ready captain welcome packet (Invite Captain Round 3)
     'class-grsh-waiver-page.php',     // Standalone token-gated roster-player waiver signing page (legacy, no longer emailed)
     'class-grsh-waiver-wpforms.php',  // WPForms v2 waiver link + signed-status sync (replaces the above for new emails)
+    'class-grsh-public-counter.php',  // Public division spot counter: aggregate-only REST route + [grsh_division_counter]
 ];
 
 foreach ( $grsh_includes as $grsh_file ) {
@@ -207,6 +208,7 @@ function grsh_bootstrap(): void {
     if ( class_exists( 'GRSH_Welcome_Packet' ) ) { GRSH_Welcome_Packet::register_hooks(); }
     if ( class_exists( 'GRSH_Waiver_Page' ) )    { GRSH_Waiver_Page::register_hooks(); }
     if ( class_exists( 'GRSH_Waiver_WPForms' ) ) { GRSH_Waiver_WPForms::register_hooks(); }
+    if ( class_exists( 'GRSH_Public_Counter' ) )  { GRSH_Public_Counter::register_hooks(); }
 if ( class_exists( 'GRSH_Team_Review' ) )     { GRSH_Team_Review::register_hooks(); }
 
     // Admin-only: menu, notices, assets.
