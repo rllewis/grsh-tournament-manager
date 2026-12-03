@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { normalizeDivisions, applyDivisions, capacityView, offListCount } from "../lib/divisionsEngine";
+import { playerTimeline, divisionHealth, recipientEmails, invitedNotOpened, unpaidForDays } from "../lib/playerInsights";
 import { computeScore, formatReturningBadge } from "../lib/playerScoring";
 import CommitteeAdjustmentEditor from "../components/CommitteeAdjustmentEditor";
 import { isWarn, needsInfo, ageBad, warnReasons, nlSearch, nlExplain } from "../lib/playerSearch";
@@ -78,7 +79,8 @@ const QUEUE_FILTERS = {
   incomplete:     needsInfo,
   age_mismatch:   (p)=>p.registered_this_season!==false&&!!ageBad(p),
   imported_only:  (p)=>p.registered_this_season!==false&&/historical import/i.test(p.notes||""),
-  sandbagging:    (p)=>!!p.sandbagging_flag,
+  not_opened_7: (p,ctx)=>invitedNotOpened(p,ctx&&ctx.invites),
+  unpaid_7:      (p)=>unpaidForDays(p),  sandbagging:    (p)=>!!p.sandbagging_flag,
   duplicates:     (p,ctx)=>ctx.dupIds.has(p.id),
 };
 
@@ -899,7 +901,7 @@ function RemovedModal({ onClose, onRestored }) {
   );
 }
 
-function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove }) {
+function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove, invite }) {
   const [tier,   setTier]   = useState(player.skill_tier_assigned||player.skill_tier_reported||"");
   const [notes,  setNotes]  = useState(player.notes||"");
   const [status, setStatus] = useState(player.status||"registered");
@@ -1040,6 +1042,29 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove }) {
           </div>
         </div>
 
+        {/* Activity timeline: only dates the system actually stored */}
+        <div style={{ padding:"14px 18px",borderBottom:"1px solid #F0EEE8" }}>
+          <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8 }}>
+            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".08em" }}>Activity</div>
+            {player.email&&<a href={`mailto:${player.email}`} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#1a1a2e" }}>✉ Email</a>}
+          </div>
+          {(()=>{
+            const ev=playerTimeline(player,invite);
+            const dot={ invite:"#2563EB",register:"#166534",import:"#7C3AED",pay:"#92400E" };
+            const seasons=player.history_count||0;
+            return (<>
+              {ev.length===0&&<p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270",margin:"0 0 6px" }}>No dated activity on record yet.</p>}
+              {ev.map((e,i)=>(
+                <div key={i} style={{ display:"flex",gap:8,alignItems:"flex-start",padding:"3px 0" }}>
+                  <span style={{ width:7,height:7,borderRadius:"50%",background:dot[e.kind]||"#5B6270",flexShrink:0,marginTop:5 }}/>
+                  <span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#1a1a2e" }}>{e.when?e.when.toLocaleDateString([],{month:"short",day:"numeric",year:"numeric"}):"Date not stored"} · {e.label}{e.detail&&<span style={{ color:"#5B6270" }}> ({e.detail})</span>}</span>
+                </div>
+              ))}
+              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270",marginTop:6 }}>{seasons>0?`${seasons} past season${seasons!==1?"s":""} on record${player.last_played_year?`, last played ${player.last_played_year}`:""}.`:"No past seasons on record."}</div>
+            </>);
+          })()}
+        </div>
+
         {/* #12 Communication log */}
         <div style={{ padding:"14px 18px",borderBottom:"1px solid #F0EEE8" }}>
           <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8 }}>
@@ -1104,7 +1129,46 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove }) {
 }
 
 // ─── Main Players component ───────────────────────────────────────────────────
-// One place to see how the 13 GRSH screens group together (WordPress only allows a flat submenu).
+// Division health: one row per division, worked out from the player list already on this page.
+function DivisionHealthModal({ players, onClose, onShow }) {
+  const rows=useMemo(()=>divisionHealth({players,caps:DIV_REG.caps,order:DIV_REG.order,labels:DIV_REG.labels}),[players]);
+  useEffect(()=>{ const k=(e)=>{ if(e.key==="Escape") onClose(); }; window.addEventListener("keydown",k); return ()=>window.removeEventListener("keydown",k); },[onClose]);
+  const mono={ fontFamily:"'DM Mono',monospace" };
+  const sevCol={ high:"#991B1B", med:"#92400E", info:"#1E3A8A" };
+  const th={ ...mono,fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".07em",textAlign:"left",padding:"6px 8px",borderBottom:"1px solid #E8E6DF" };
+  const td={ ...mono,fontSize:12,color:"#1a1a2e",padding:"9px 8px",borderBottom:"1px solid #F0EEE8",verticalAlign:"top" };
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Division health" style={{ position:"fixed",inset:0,background:"rgba(20,20,40,.45)",zIndex:100000,display:"flex",alignItems:"center",justifyContent:"center" }} onClick={onClose}>
+      <div onClick={e=>e.stopPropagation()} style={{ background:"#fff",borderRadius:14,padding:"22px 24px",width:"min(1080px,95vw)",maxHeight:"88vh",overflowY:"auto",boxShadow:"0 24px 60px rgba(0,0,0,.25)" }}>
+        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4 }}>
+          <h2 style={{ fontFamily:"'Fraunces',serif",fontSize:20,fontWeight:700,color:"#1a1a2e",margin:0 }}>Division health</h2>
+          <button onClick={onClose} aria-label="Close" style={{ background:"none",border:"none",fontSize:16,cursor:"pointer",color:"#5B6270" }}>✕</button>
+        </div>
+        <p style={{ ...mono,fontSize:12,color:"#5B6270",margin:"0 0 12px" }}>Counts registered players only. Pace uses real form sign-ups from the last 14 days; imported records are ignored.</p>
+        <table style={{ width:"100%",borderCollapse:"collapse" }}>
+          <thead><tr><th style={th}>Division</th><th style={th}>Registered / cap</th><th style={th}>Paid · waived</th><th style={th}>Goalies</th><th style={th}>Pace</th><th style={th}>Watch</th><th style={th}></th></tr></thead>
+          <tbody>
+            {rows.map(r=>(
+              <tr key={r.div}>
+                <td style={{ ...td,fontWeight:600 }}>{r.label}</td>
+                <td style={td}>
+                  <div>{r.registered}{r.cap>0?` / ${r.cap}`:""}{r.pct!==null&&<span style={{ color:"#5B6270" }}> ({r.pct}%)</span>}</div>
+                  {r.cap>0&&<div role="img" aria-label={`${r.pct}% of capacity`} style={{ height:6,background:"#E8E6DF",borderRadius:99,overflow:"hidden",marginTop:4,width:120 }}><div style={{ height:"100%",width:`${Math.min(100,r.pct)}%`,background:r.pct>100?"#991B1B":r.pct>=80?"#92400E":"#1a1a2e" }}/></div>}
+                </td>
+                <td style={td}>{r.paid} · {r.waived}</td>
+                <td style={{ ...td,color:r.goalies===0&&r.registered>0?"#991B1B":"#1a1a2e",fontWeight:r.goalies===0&&r.registered>0?700:400 }}>{r.goalies}{r.goalies===0&&r.registered>0&&" ⚠"}</td>
+                <td style={{ ...td,maxWidth:220 }}>{r.projection.text}</td>
+                <td style={td}>{r.flags.length===0?<span style={{ color:"#5B6270" }}>Nothing flagged</span>:r.flags.map((f,i)=><div key={i} style={{ color:sevCol[f.sev] }}>{f.sev==="high"?"⚠ ":""}{f.text}</div>)}</td>
+                <td style={td}><button onClick={()=>onShow(r.div)} style={{ ...mono,fontSize:11,background:"#fff",border:"1px solid #E8E6DF",borderRadius:6,padding:"3px 10px",cursor:"pointer" }}>Show players</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p style={{ ...mono,fontSize:11,color:"#5B6270",margin:"12px 0 0",lineHeight:1.5 }}>Limits: caps come from Settings, so check them there. A goalie count of zero is flagged because it is always a problem; how many goalies each division needs is not stored, so no other target is assumed. There is no comparison with last year because last season's sign-up dates are not kept. This view does not publish anything to the public counter.</p>
+      </div>
+    </div>
+  );
+}// One place to see how the 13 GRSH screens group together (WordPress only allows a flat submenu).
 const NAV_GROUPS=[
   {label:"Registration",items:[["grsh-tm-players","Players"],["grsh-tm-invite-captain","Invite Captain"],["grsh-tm-history-import","Import History"]]},
   {label:"Teams",items:[["grsh-tm-rosters","Rosters"],["grsh-tm-full-teams","Full Team Rosters"],["grsh-captain-sync","Captain Sync"]]},
@@ -1185,6 +1249,7 @@ function SectionNav({ current }) {
   const [lastLoaded,setLastLoaded]=useState(null);
   const [refreshing,setRefreshing]=useState(false);
   const [showMore,setShowMore]=useState(false);
+  const [showHealth,setShowHealth]=useState(false);
   const [overviewOpen,setOverviewOpen]=useState(()=>{ try{ return localStorage.getItem("grsh_players_overview")!=="0"; }catch{ return true; } });
   const [shortcutsOn,setShortcutsOn]=useState(()=>{ try{ return localStorage.getItem("grsh_players_shortcuts")!=="0"; }catch{ return true; } });
   const urlReady=useRef(false);  const searchRef = useRef();
@@ -1425,11 +1490,15 @@ function SectionNav({ current }) {
     if(sb) items.push({key:"sandbagging",sev:"med",count:sb,text:`sandbagging flag${sb!==1?"s":""} to review`});
     const am=n(QUEUE_FILTERS.age_mismatch); if(am) items.push({key:"age_mismatch",sev:"med",count:am,text:`player${am!==1?"s":""} under 45 registered for 45A`});
     const im=n(QUEUE_FILTERS.imported_only); if(im) items.push({key:"imported_only",sev:"info",count:im,text:`registration${im!==1?"s":""} created by the historical import, not a form. Confirm they really registered`,cta:"Review"});
+    const no7=players.filter(p=>QUEUE_FILTERS.not_opened_7(p,{invites})).length;
+    if(no7) items.push({key:"not_opened_7",sev:"info",count:no7,text:`returning player${no7!==1?"s were":" was"} invited over a week ago and never opened the invite`,cta:"Review"});
+    const up7=n(QUEUE_FILTERS.unpaid_7);
+    if(up7) items.push({key:"unpaid_7",sev:"med",count:up7,text:`registered over a week ago and still ${up7!==1?"haven't":"hasn't"} paid`,cta:"Review"});
     if(funnelCounts.opened) items.push({key:"funnel_opened",sev:"info",count:funnelCounts.opened,text:`opened their renewal invite but haven't registered`,funnel:"opened",cta:"Nudge"});
     if(funnelCounts.not_invited) items.push({key:"invite_all",sev:"info",count:funnelCounts.not_invited,text:`returning player${funnelCounts.not_invited!==1?"s":""} not invited yet`,invite:true,cta:"Invite"});
     const order={high:0,med:1,info:2};
     return items.sort((a,b)=>order[a.sev]-order[b.sev]);
-  },[players,capWarnings,dupeCount,funnelCounts]);
+  },[players,capWarnings,dupeCount,funnelCounts,invites]);
 
   const runQueueAction=(it)=>{
     if(it.invite){ setShowInvite(true); return; }
@@ -1437,7 +1506,7 @@ function SectionNav({ current }) {
     clearFilters(); setFunnel("");
     if(it.funnel){ setFunnel(it.funnel); return; }
     if(it.div){ setScope("registered"); setFilterDiv(it.div); setQueueKey(""); return; }
-    setScope("registered"); setQueueKey(it.key);
+    setScope(it.key==="not_opened_7"?"returning":"registered"); setQueueKey(it.key);
   };
 
   const totalPages = Math.max(1,Math.ceil(filtered.length/pageSize));
@@ -1603,6 +1672,7 @@ function SectionNav({ current }) {
           }catch{}
         }}/>}
       {showEmail&&<BatchEmailModal players={selectedIds.size>0?players.filter(p=>selectedIds.has(p.id)):filtered} onClose={()=>setShowEmail(false)} onSend={handleSendEmail}/>}
+      {showHealth&&<DivisionHealthModal players={players} onClose={()=>setShowHealth(false)} onShow={(div)=>{ clearFilters(); setScope("registered"); setFilterDiv(div); setShowHealth(false); }}/>}
 
       {/* #23 Shortcut card */}
       {showShortcuts&&(
@@ -1664,6 +1734,7 @@ function SectionNav({ current }) {
               <div style={{ position:"relative" }}>
                 <button onClick={()=>setShowMore(m=>!m)} aria-expanded={showMore} aria-haspopup="true" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>More ▾</button>
                 {showMore&&<><div onClick={()=>setShowMore(false)} style={{ position:"fixed",inset:0,zIndex:150 }}/><div className="p-more-menu" onClick={e=>{ if(e.target.closest("button")&&!e.target.closest(".p-col-wrap")) setShowMore(false); }}>
+              <button onClick={()=>setShowHealth(true)} title="Fill, paid, goalies and sign-up pace for each division" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>📊 Division health</button>
               {/* WOW 4 draft preview */}
               <button onClick={()=>setShowDraftPrev(true)} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#EEF2FF",border:"1px solid #C7D2FE",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>⬡ Draft preview</button>
               {/* WOW 6 email */}
@@ -1884,6 +1955,20 @@ function SectionNav({ current }) {
               </div>
             )}
           </div>
+
+          {(search||filterDiv||filterPos||filterStatus||filterPayment||filterType||filterWarn||funnel||queueKey)&&filtered.length>0&&(()=>{
+            const em=recipientEmails(filtered);
+            const noEmail=filtered.length-em.length;
+            const btn={ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #C7D2FE",color:"#1a1a2e",padding:"4px 12px",borderRadius:6,cursor:"pointer" };
+            return (
+              <div role="region" aria-label="Actions for these results" style={{ display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",padding:"8px 12px",marginBottom:8,background:"#F5F7FF",border:"1px solid #C7D2FE",borderRadius:8,fontFamily:"'DM Mono',monospace",fontSize:12,color:"#1a1a2e" }}>
+                <span><strong>{filtered.length}</strong> player{filtered.length!==1?"s":""} match · <strong>{em.length}</strong> email address{em.length!==1?"es":""}{noEmail>0&&` (${noEmail} with no email or sharing one)`}. Nothing is sent from here.</span>
+                <button style={btn} onClick={()=>setSelectedIds(new Set(filtered.map(p=>p.id)))}>Select all {filtered.length}</button>
+                <button style={btn} onClick={()=>{ try{ navigator.clipboard?.writeText(em.join(", ")); showToast(`Copied ${em.length} address${em.length!==1?"es":""}. Nothing was sent.`); }catch{ showToast("Could not copy"); } }}>Copy emails</button>
+                <button style={btn} onClick={()=>{ setSelectedIds(new Set(filtered.map(p=>p.id))); setShowEmail(true); }}>Draft email to these {filtered.length}…</button>
+              </div>
+            );
+          })()}
 
           {/* Bulk bar */}
           {selectedIds.size>0&&(
@@ -2119,7 +2204,7 @@ function SectionNav({ current }) {
                   style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#555",padding:"3px 10px",borderRadius:6,cursor:"pointer",opacity:filtered.findIndex(p=>p.id===selected.id)===filtered.length-1?0.35:1 }}>↓ Next</button>
               </div>
             </div>
-            <PlayerDrawer player={selected} onClose={()=>setSelected(null)} onSave={handleSave} allPlayers={players} onRemove={setRemoving}/>
+            <PlayerDrawer player={selected} onClose={()=>setSelected(null)} onSave={handleSave} allPlayers={players} onRemove={setRemoving} invite={invites[selected.id]}/>
           </div>
         )}
 
