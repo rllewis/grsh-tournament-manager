@@ -498,6 +498,15 @@ class GRSH_Players {
         if ( isset( $body['sandbagging_flag'] ) ) {
             $player_updates['sandbagging_flag'] = (int) $body['sandbagging_flag'];
         }
+        // Position: for records that have no form data (historical imports). Empty clears it.
+        if ( array_key_exists( 'position', $body ) ) {
+            $pos = sanitize_key( (string) $body['position'] );
+            if ( $pos !== '' && ! in_array( $pos, [ 'defenseman', 'center', 'winger', 'goaltender' ], true ) ) {
+                return new WP_REST_Response( [ 'error' => 'Unknown position.' ], 400 );
+            }
+            $player_updates['position']  = $pos !== '' ? $pos : null;
+            $player_updates['is_goalie'] = $pos === 'goaltender' ? 1 : 0;
+        }
 
         if ( ! empty( $player_updates ) ) {
             $wpdb->update(
@@ -520,6 +529,25 @@ class GRSH_Players {
         if ( isset( $body['division_assigned'] ) ) {
             $reg_updates['division_assigned'] = sanitize_key( $body['division_assigned'] ) ?: null;
         }
+        // Age and requested division: for registrations the importer could not fill. Empty clears.
+        if ( array_key_exists( 'age', $body ) ) {
+            if ( $body['age'] === '' || $body['age'] === null ) {
+                $reg_updates['age'] = null;
+            } else {
+                $age = (int) $body['age'];
+                if ( $age < 10 || $age > 110 ) {
+                    return new WP_REST_Response( [ 'error' => 'Age must be between 10 and 110.' ], 400 );
+                }
+                $reg_updates['age'] = $age;
+            }
+        }
+        if ( array_key_exists( 'division_requested', $body ) ) {
+            $div = sanitize_key( (string) $body['division_requested'] );
+            if ( $div !== '' && ! in_array( $div, [ 'gold_open', '45a', 'senior_b', 'senior_c', 'womens' ], true ) ) {
+                return new WP_REST_Response( [ 'error' => 'Unknown division.' ], 400 );
+            }
+            $reg_updates['division_requested'] = $div !== '' ? $div : null;
+        }
 
         if ( ! empty( $reg_updates ) ) {
             $season_id = self::get_season_id();
@@ -534,7 +562,7 @@ class GRSH_Players {
 
         // Return the updated player record.
         $updated = $wpdb->get_row( $wpdb->prepare(
-            "SELECT p.*, r.player_type, r.division_requested, r.division_assigned,
+            "SELECT p.*, r.age, r.player_type, r.division_requested, r.division_assigned,
                     r.payment_status, r.payment_method, r.amount_paid,
                     r.status, r.committee_notes, r.id AS registration_id,
                     r.created_at AS registered_at

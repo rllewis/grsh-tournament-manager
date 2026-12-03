@@ -15,6 +15,11 @@ ok(E.isWarn(P(6, { division_requested: "45a", age: 41 })), "under 45 in 45A is a
 ok(!E.isWarn(P(7, { registered_this_season: false, position: null, age: null })), "returning (not registered) players are not warned for missing info");
 eq(E.warnReasons(P(8, { position: null, age: null })), ["No position", "No age on file"], "reasons list what is missing");
 eq(E.warnReasons(P(9)), [], "no reasons when fine");
+ok(!E.isWarn(P(10, { player_type: "sub", position: null })), "a sub without a position is not a warning (the form hides it for subs)");
+ok(E.isWarn(P(11, { player_type: "sub", position: null, age: null })), "a sub is still warned for a missing age");
+eq(E.missingInfo(P(12, { player_type: "sub", position: null, division_requested: null, age: null })), ["division", "age"], "subs are never asked for a position");
+eq(E.missingInfo(P(13, { position: null, division_requested: null, age: null })), ["position", "division", "age"], "primary players are asked for all three");
+eq(E.missingInfo(P(14, { registered_this_season: false, position: null, age: null })), [], "returning players are not asked");
 
 console.log("smart search: payment wording");
 const pool = [

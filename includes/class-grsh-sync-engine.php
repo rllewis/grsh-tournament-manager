@@ -167,6 +167,9 @@ class GRSH_Sync_Engine {
      */
     public function rest_sync_all( WP_REST_Request $request ): WP_REST_Response {
 
+        // Registrations imported before the age fix have no age. Refill them from the form entry.
+        $ages_filled = $this->backfill_missing_ages();
+
         $entries = $this->get_unsynced_wpforms_entries();
 
         if ( empty( $entries ) ) {
@@ -176,6 +179,7 @@ class GRSH_Sync_Engine {
                 'imported' => 0,
                 'skipped'  => 0,
                 'errors'   => [],
+                'ages_filled' => $ages_filled,
             ], 200 );
         }
 
@@ -204,7 +208,64 @@ class GRSH_Sync_Engine {
             'imported' => $imported,
             'skipped'  => $skipped,
             'errors'   => $errors,
+            'ages_filled' => $ages_filled,
         ], 200 );
+    }
+
+    /**
+     * Fill a blank registration age from the original WPForms entry (field 11).
+     * Only touches rows where age is NULL, never overwrites a typed or imported age,
+     * and ignores values that are not a plausible age. Returns how many rows were filled.
+     */
+    private function backfill_missing_ages(): int {
+        global $wpdb;
+
+        $season_db_id = $this->get_season_db_id();
+        if ( ! $season_db_id ) {
+            return 0;
+        }
+
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            "SELECT r.id, r.wpforms_entry_id
+             FROM {$wpdb->prefix}grsh_registrations r
+             WHERE r.season_id = %d
+               AND r.age IS NULL
+               AND r.wpforms_entry_id IS NOT NULL",
+            $season_db_id
+        ) );
+
+        $filled = 0;
+        foreach ( (array) $rows as $row ) {
+            $raw = $wpdb->get_var( $wpdb->prepare(
+                "SELECT value FROM {$wpdb->prefix}wpforms_entry_fields
+                 WHERE entry_id = %d AND field_id = %d LIMIT 1",
+                (int) $row->wpforms_entry_id,
+                11
+            ) );
+            if ( $raw === null || ! preg_match( '/\d{1,3}/', (string) $raw, $m ) ) {
+                continue;
+            }
+            $age = (int) $m[0];
+            if ( $age < 10 || $age > 110 ) {
+                continue;
+            }
+            $ok = $wpdb->update(
+                "{$wpdb->prefix}grsh_registrations",
+                [ 'age' => $age ],
+                [ 'id' => (int) $row->id ],
+                [ '%d' ],
+                [ '%d' ]
+            );
+            if ( $ok ) {
+                $filled++;
+            }
+        }
+
+        if ( $filled > 0 ) {
+            $this->log_audit( 'age_backfill', 'registration', 0, null, [ 'filled' => $filled ], 'Filled blank ages from WPForms entries.' );
+        }
+
+        return $filled;
     }
 
     /**

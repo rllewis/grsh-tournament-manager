@@ -23,7 +23,7 @@ const MOCK_PLAYERS = [
   { id:9,  first_name:"Ray",    last_name:"Dominguez", email:"r.dominguez@email.com", phone:"+19165550109", age:55, position:"center",     skill_tier_reported:"C2", skill_tier_assigned:null,  division_requested:"senior_b",  player_type:"primary", payment_status:"pending", status:"registered",     sandbagging_flag:false, jersey_size:"L",      years_experience:6,  committee_score_adjustment:0,  notes:"",                       returning_seasons:[], history_seasons:0, comms:["Payment reminder sent · May 18"] },
   { id:10, first_name:"Karen",  last_name:"Osei",      email:"k.osei@email.com",      phone:"+19165550110", age:46, position:"winger",     skill_tier_reported:"B2", skill_tier_assigned:"B3",  division_requested:"gold_open", player_type:"primary", payment_status:"paid",    status:"approved",       sandbagging_flag:false, jersey_size:"S",      years_experience:17, committee_score_adjustment:1,  notes:"Committee override B2→B3", returning_seasons:[2026,2025,2024], history_seasons:3, comms:[] },
   { id:11, first_name:"Scott",  last_name:"Lemieux",   email:"s.lemieux@email.com",   phone:"+19165550111", age:50, position:"defenseman", skill_tier_reported:"R3", skill_tier_assigned:null,  division_requested:"senior_c",  player_type:"primary", payment_status:"paid",    status:"draft_eligible", sandbagging_flag:false, jersey_size:"XL",     years_experience:9,  committee_score_adjustment:0,  notes:"",                       returning_seasons:[2025], history_seasons:1, comms:[] },
-  { id:12, first_name:"Amy",    last_name:"Buchanan",  email:"a.buchanan@email.com",  phone:"+19165550112", age:48, position:null,         skill_tier_reported:"R1", skill_tier_assigned:null,  division_requested:"gold_open", player_type:"sub",     payment_status:"waived",  status:"approved",       sandbagging_flag:false, jersey_size:"M",      years_experience:3,  committee_score_adjustment:0,  notes:"",                       returning_seasons:[], history_seasons:0, comms:[] },
+  { id:12, first_name:"Amy",    last_name:"Buchanan",  email:"a.buchanan@email.com",  phone:"+19165550112", age:null, position:null,         skill_tier_reported:"R1", skill_tier_assigned:null,  division_requested:"gold_open", player_type:"sub",     payment_status:"waived",  status:"approved",       sandbagging_flag:false, jersey_size:"M",      years_experience:3,  committee_score_adjustment:0,  notes:"",                       returning_seasons:[], history_seasons:0, comms:[] },
 ];
 
 const DIV_CAPS = { gold_open:30,"45a":24,senior_b:32,senior_c:24,womens:24 };
@@ -906,7 +906,47 @@ function RemovedModal({ onClose, onRestored }) {
   );
 }
 
-function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove, invite }) {
+// Lets an admin type in what the importer could not fill (historical imports, or entries imported before the age fix).
+// Only shows the fields that are blank. Subs are never asked for a position: the form hides it for them.
+const FIX_DIVISIONS = ["gold_open","45a","senior_b","senior_c","womens"];
+function FillMissingInfo({ player, onFix }) {
+  const needAge = player.registered_this_season!==false && !player.age;
+  const needDiv = !player.division_requested;
+  const needPos = player.player_type!=="sub" && !player.position;
+  const [age,setAge]=useState("");
+  const [div,setDiv]=useState("");
+  const [pos,setPos]=useState("");
+  const [busy,setBusy]=useState(false);
+  if(!onFix || (!needAge&&!needDiv&&!needPos)) return null;
+  const patch={};
+  if(needAge&&age!=="") patch.age=Number(age);
+  if(needDiv&&div) patch.division_requested=div;
+  if(needPos&&pos) patch.position=pos;
+  const ageOk = patch.age===undefined || (Number.isInteger(patch.age)&&patch.age>=10&&patch.age<=110);
+  const canSave = Object.keys(patch).length>0 && ageOk && !busy;
+  const lab={ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3,display:"block" };
+  const inp={ fontFamily:"'DM Mono',monospace",fontSize:13,border:"1px solid #E8E6DF",borderRadius:6,padding:"6px 8px",width:"100%",boxSizing:"border-box",background:"#fff" };
+  const save=async()=>{ setBusy(true); const ok=await onFix(player,patch); setBusy(false); if(ok){ setAge(""); setDiv(""); setPos(""); } };
+  return (
+    <div style={{ padding:"12px 18px",borderBottom:"1px solid #F0EEE8",background:"#FAFAF8" }} data-testid="fill-missing-info">
+      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".08em",marginBottom:8 }}>Fill in missing info</div>
+      <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:10 }}>
+        {needAge&&<label><span style={lab}>Age</span>
+          <input type="number" min="10" max="110" value={age} onChange={e=>setAge(e.target.value)} style={inp} aria-label="Age" aria-invalid={!ageOk} /></label>}
+        {needDiv&&<label><span style={lab}>Division</span>
+          <select value={div} onChange={e=>setDiv(e.target.value)} style={inp} aria-label="Division"><option value="">Choose…</option>
+            {FIX_DIVISIONS.map(d=><option key={d} value={d}>{DIVISION_LABEL[d]}</option>)}</select></label>}
+        {needPos&&<label><span style={lab}>Position</span>
+          <select value={pos} onChange={e=>setPos(e.target.value)} style={inp} aria-label="Position"><option value="">Choose…</option>
+            {ALL_POSITIONS.map(x=><option key={x} value={x}>{POSITION_LABEL[x]}</option>)}</select></label>}
+      </div>
+      {!ageOk&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#991B1B",marginTop:6 }}>Age must be a whole number from 10 to 110.</div>}
+      <button type="button" onClick={save} disabled={!canSave} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,marginTop:10,padding:"6px 14px",borderRadius:6,border:"1px solid #1a1a2e",background:canSave?"#1a1a2e":"#E8E6DF",color:canSave?"#fff":"#5B6270",cursor:canSave?"pointer":"not-allowed" }}>{busy?"Saving…":"Save"}</button>
+    </div>
+  );
+}
+
+function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove, invite, onFixInfo }) {
   const [tier,   setTier]   = useState(player.skill_tier_assigned||player.skill_tier_reported||"");
   const [notes,  setNotes]  = useState(player.notes||"");
   const [status, setStatus] = useState(player.status||"registered");
@@ -917,7 +957,7 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove, invite })
   const score=computeScore(player.skill_tier_reported,player.years_experience,player.committee_score_adjustment);
   const initials=`${player.first_name[0]}${player.last_name[0]}`;
   const tc=TIER_COLOR(tier);
-  const missingFields=[!player.position&&"Position",!player.division_requested&&"Division",(player.registered_this_season!==false&&!player.payment_status)&&"Payment",(player.registered_this_season!==false&&!player.age)&&"Age"].filter(Boolean);
+  const missingFields=[(!player.position&&player.player_type!=="sub")&&"Position",!player.division_requested&&"Division",(player.registered_this_season!==false&&!player.payment_status)&&"Payment",(player.registered_this_season!==false&&!player.age)&&"Age"].filter(Boolean);
   const handleClose=()=>{ if(isDirty&&!window.confirm("Discard unsaved changes?")) return; onClose(); };
   const handleSave=()=>{ onSave({...player,skill_tier_assigned:tier,notes,status}); setIsDirty(false); };
   const handleTierChange=(t)=>{ setUndoTier(tier); markDirty(setTier)(t); };
@@ -960,6 +1000,7 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove, invite })
       {missingFields.length>0&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:12,
         background:"#FFF7ED",borderBottom:"1px solid #FED7AA",color:"#C2410C",padding:"7px 18px" }}>
         ⚠ Incomplete: {missingFields.join(", ")}</div>}
+      <FillMissingInfo key={player.id} player={player} onFix={onFixInfo} />
 
       <div style={{ flex:1,overflowY:"auto",minHeight:0 }}>
         {/* Score */}
@@ -1557,6 +1598,28 @@ function SectionNav({ current }) {
   const handleSort=(key)=>{ if(sortKey===key)setSortDir(d=>d==="asc"?"desc":"asc"); else{setSortKey(key);setSortDir("desc");} };
   const clearFilters=()=>{ setSearch("");setFilterDiv("");setFilterPos("");setFilterStatus("");setFilterPayment("");setFilterType("");setFilterWarn(false);setFunnel("");setQueueKey("");setPage(1);setActiveView(null); };
   const applyView=(view)=>{ clearFilters(); Object.entries(view.filters).forEach(([k,v])=>{ const setters={filterDiv:setFilterDiv,filterPos:setFilterPos,filterStatus:setFilterStatus,filterPayment:setFilterPayment,filterType:setFilterType,filterWarn:setFilterWarn}; setters[k]?.(v); }); setActiveView(view.name); };
+
+  // Fills in age, division or position the importer could not. Returns true when saved.
+  const handleFixInfo=async(player,patch)=>{
+    if(isOffline){ showToast("You are offline. Try again when you are back online."); return false; }
+    const merge=(saved)=>{
+      const next={...saved,...patch};
+      setPlayers(ps=>ps.map(p=>p.id===player.id?{...p,...next}:p));
+      setSelected(s=>s&&s.id===player.id?{...s,...next}:s);
+    };
+    if(!IS_LIVE){ merge({}); showToast("✓ Saved"); return true; }
+    try{
+      const res=await fetch(`${API}/players/${player.id}`,{method:"PATCH",headers:{"X-WP-Nonce":NONCE,"Content-Type":"application/json"},body:JSON.stringify(patch)});
+      if(!res.ok){
+        let msg="Could not save."; try{ const j=await res.json(); if(j&&j.error) msg=j.error; }catch{}
+        showToast(`⚠ ${msg}`); return false;
+      }
+      let saved={}; try{ saved=await res.json(); }catch{}
+      merge(saved&&typeof saved==="object"?saved:{});
+      showToast("✓ Saved");
+      return true;
+    }catch{ showToast("⚠ Could not save. Check your connection."); return false; }
+  };
 
   const handleSave=async(updated)=>{
     const snap=snapshot();
@@ -2260,7 +2323,7 @@ function SectionNav({ current }) {
                   style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#555",padding:"3px 10px",borderRadius:6,cursor:"pointer",opacity:filtered.findIndex(p=>p.id===selected.id)===filtered.length-1?0.35:1 }}>↓ Next</button>
               </div>
             </div>
-            <PlayerDrawer player={selected} onClose={()=>setSelected(null)} onSave={handleSave} allPlayers={players} onRemove={setRemoving} invite={invites[selected.id]}/>
+            <PlayerDrawer player={selected} onClose={()=>setSelected(null)} onSave={handleSave} onFixInfo={handleFixInfo} allPlayers={players} onRemove={setRemoving} invite={invites[selected.id]}/>
           </div>
         )}
 

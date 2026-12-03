@@ -5,8 +5,20 @@ import { computeScore } from "./playerScoring";
 
 export const isRegistered = (p) => p.registered_this_season !== false;
 
-/** A current-season registrant with no position, division or age on file. */
-export const needsInfo = (p) => isRegistered(p) && (!p.position || !p.division_requested || !p.age);
+export const isSub = (p) => p.player_type === "sub";
+
+/** What is blank on a current-season registrant. Subs are never asked for a position: the form hides it for them. */
+export const missingInfo = (p) => {
+  if (!isRegistered(p)) return [];
+  const out = [];
+  if (!p.position && !isSub(p)) out.push("position");
+  if (!p.division_requested) out.push("division");
+  if (!p.age) out.push("age");
+  return out;
+};
+
+/** A current-season registrant with no position (subs excepted), division or age on file. */
+export const needsInfo = (p) => missingInfo(p).length > 0;
 
 /** Asked for 45A but is under 45. */
 export const ageBad = (p) => p.division_requested === "45a" && !!p.age && Number(p.age) < 45;
@@ -18,11 +30,10 @@ export const isWarn = (p) => !!p.sandbagging_flag || needsInfo(p) || ageBad(p);
 export function warnReasons(p) {
   const r = [];
   if (p.sandbagging_flag) r.push("Sandbagging review: tier and division don't match");
-  if (isRegistered(p)) {
-    if (!p.division_requested) r.push("No division");
-    if (!p.position) r.push("No position");
-    if (!p.age) r.push("No age on file");
-  }
+  const miss = missingInfo(p);
+  if (miss.includes("division")) r.push("No division");
+  if (miss.includes("position")) r.push("No position");
+  if (miss.includes("age")) r.push("No age on file");
   if (ageBad(p)) r.push(`Age ${p.age} is under 45 for 45A`);
   return r;
 }

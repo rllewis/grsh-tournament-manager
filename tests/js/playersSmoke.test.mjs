@@ -113,6 +113,35 @@ if (row) {
   t("drawer shows Activity section", () => assert(/Activity/.test(document.body.textContent), "no Activity"));
 }
 
+console.log("players smoke: fill in missing info");
+const setVal = async (el, v) => {
+  const proto = el.tagName === "SELECT" ? dom.window.HTMLSelectElement.prototype : dom.window.HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value").set.call(el, v);
+  await act(async () => { el.dispatchEvent(new dom.window.Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true })); });
+};
+const openRow = async (re) => { const r = [...document.querySelectorAll("tr.prow")].find((x) => re.test(x.textContent)); if (r) { await click(r); await flush(); } return !!r; };
+const fixer = () => document.querySelector('[data-testid="fill-missing-info"]');
+if (await openRow(/Breslin/)) {
+  t("a sub with no position is not asked for one", () => assert(!fixer(), "sub should not get a fill-in box"));
+}
+if (await openRow(/Buchanan/)) {
+  t("a player with no age gets the fill-in box", () => assert(fixer(), "no fill-in box"));
+  const saveBtn = () => [...fixer().querySelectorAll("button")].find((x) => /^Save$/.test(x.textContent));
+  t("Save is disabled until something is entered", () => assert(saveBtn() && saveBtn().disabled, "Save should be disabled"));
+  t("a sub is not offered a position", () => assert(!fixer().querySelector('select[aria-label="Position"]'), "position offered to a sub"));
+  const ageInp = fixer() && fixer().querySelector('input[aria-label="Age"]');
+  t("age field is offered", () => assert(ageInp, "no age input"));
+  if (ageInp) {
+    await setVal(ageInp, "5");
+    t("an age under 10 keeps Save disabled", () => assert(saveBtn().disabled, "Save should stay disabled"));
+    await setVal(ageInp, "48");
+    t("a valid age enables Save", () => assert(!saveBtn().disabled, "Save still disabled"));
+    await click(saveBtn());
+    await flush();
+    t("saved age removes the box", () => assert(!fixer(), "box still showing"));
+  }
+}
+
 console.log("players smoke: filters");
 const chipBtn = byText('[role="group"][aria-label="Quick filters"] button', /Unpaid/i);
 if (chipBtn) {
