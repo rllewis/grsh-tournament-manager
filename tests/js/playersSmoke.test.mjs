@@ -113,6 +113,28 @@ if (row) {
   t("drawer shows Activity section", () => assert(/Activity/.test(document.body.textContent), "no Activity"));
 }
 
+console.log("players smoke: last played division");
+{
+  const rowOf = (re) => [...document.querySelectorAll("tr.prow")].find((x) => re.test(x.textContent));
+  // The page opens on "Registered"; returning players only appear under the Returning tab.
+  const tab = [...document.querySelectorAll('[role="tab"]')].find((x) => /Returning/.test(x.textContent));
+  if (tab) { await click(tab); await flush(); }
+  const ret = rowOf(/Returner/);
+  t("a returning player with no 2027 division shows their last played division, marked as history", () => {
+    // Returning players may be hidden by the default scope; only assert when the row is on screen.
+    assert(ret, "no returning-player row on screen (default scope may be hiding it)");
+    const el = ret.querySelector('[data-testid="last-played-division"]');
+    assert(el, "no last-played marker");
+    assert(/Senior B/.test(el.textContent) && /’26/.test(el.textContent) && /last played/i.test(el.textContent), "wrong text: " + el.textContent);
+  });
+  const regTab = [...document.querySelectorAll('[role="tab"]')].find((x) => /^Registered/.test(x.textContent));
+  if (regTab) { await click(regTab); await flush(); }
+  t("a registered player with a division shows the normal pill, not the history marker", () => {
+    const r = rowOf(/Kowalski/);
+    assert(r && !r.querySelector('[data-testid="last-played-division"]'), "history marker on a registered player");
+  });
+}
+
 console.log("players smoke: fill in missing info");
 const setVal = async (el, v) => {
   const proto = el.tagName === "SELECT" ? dom.window.HTMLSelectElement.prototype : dom.window.HTMLInputElement.prototype;

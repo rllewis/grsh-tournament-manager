@@ -472,6 +472,12 @@ class GRSH_Players {
                     FROM {$wpdb->prefix}grsh_player_history h2
                     JOIN {$wpdb->prefix}grsh_seasons s2 ON s2.id = h2.season_id
                    WHERE h2.player_id = p.id ) AS last_played_year,
+                ( SELECT h4.division_played
+                    FROM {$wpdb->prefix}grsh_player_history h4
+                    JOIN {$wpdb->prefix}grsh_seasons s4 ON s4.id = h4.season_id
+                   WHERE h4.player_id = p.id AND h4.division_played IS NOT NULL
+                   ORDER BY s4.season_year DESC, h4.id DESC
+                   LIMIT 1 ) AS last_played_division,
                 ( SELECT COUNT(*)
                     FROM {$wpdb->prefix}grsh_player_history h3
                    WHERE h3.player_id = p.id ) AS history_count
@@ -687,6 +693,8 @@ class GRSH_Players {
             'division_assigned'    => $row['division_assigned']    ?: null,
             'registered_this_season' => $registered,
             'last_played_year'     => ! empty( $row['last_played_year'] ) ? (int) $row['last_played_year'] : null,
+            // Division from their most recent season in the history table. Display only; not a 2027 choice.
+            'last_played_division' => ! empty( $row['last_played_division'] ) ? (string) $row['last_played_division'] : null,
             'history_count'        => (int) ( $row['history_count'] ?? 0 ),
             'payment_status'       => $registered ? ( $row['payment_status'] ?? 'pending' ) : null,
             'payment_method'       => $row['payment_method']       ?? '',

@@ -23,6 +23,7 @@ const MOCK_PLAYERS = [
   { id:9,  first_name:"Ray",    last_name:"Dominguez", email:"r.dominguez@email.com", phone:"+19165550109", age:55, position:"center",     skill_tier_reported:"C2", skill_tier_assigned:null,  division_requested:"senior_b",  player_type:"primary", payment_status:"pending", status:"registered",     sandbagging_flag:false, jersey_size:"L",      years_experience:6,  committee_score_adjustment:0,  notes:"",                       returning_seasons:[], history_seasons:0, comms:["Payment reminder sent · May 18"] },
   { id:10, first_name:"Karen",  last_name:"Osei",      email:"k.osei@email.com",      phone:"+19165550110", age:46, position:"winger",     skill_tier_reported:"B2", skill_tier_assigned:"B3",  division_requested:"gold_open", player_type:"primary", payment_status:"paid",    status:"approved",       sandbagging_flag:false, jersey_size:"S",      years_experience:17, committee_score_adjustment:1,  notes:"Committee override B2→B3", returning_seasons:[2026,2025,2024], history_seasons:3, comms:[] },
   { id:11, first_name:"Scott",  last_name:"Lemieux",   email:"s.lemieux@email.com",   phone:"+19165550111", age:50, position:"defenseman", skill_tier_reported:"R3", skill_tier_assigned:null,  division_requested:"senior_c",  player_type:"primary", payment_status:"paid",    status:"draft_eligible", sandbagging_flag:false, jersey_size:"XL",     years_experience:9,  committee_score_adjustment:0,  notes:"",                       returning_seasons:[2025], history_seasons:1, comms:[] },
+  { id:13, first_name:"Pat",    last_name:"Returner",  email:"p.returner@email.com",  phone:"",             age:null, position:null, skill_tier_reported:"B2", skill_tier_assigned:null,  division_requested:"", last_played_division:"senior_b", last_played_year:2026, registered_this_season:false, player_type:"primary", payment_status:null, status:"returning", sandbagging_flag:false, jersey_size:"", years_experience:6, committee_score_adjustment:0, notes:"Created from historical import", returning_seasons:[2026,2025,2024], history_seasons:3, comms:[] },
   { id:12, first_name:"Amy",    last_name:"Buchanan",  email:"a.buchanan@email.com",  phone:"+19165550112", age:null, position:null,         skill_tier_reported:"R1", skill_tier_assigned:null,  division_requested:"gold_open", player_type:"sub",     payment_status:"waived",  status:"approved",       sandbagging_flag:false, jersey_size:"M",      years_experience:3,  committee_score_adjustment:0,  notes:"",                       returning_seasons:[], history_seasons:0, comms:[] },
 ];
 
@@ -2209,7 +2210,13 @@ function SectionNav({ current }) {
                       </td>}
 
                       {visibleCols.includes("division")&&<td style={TD}>
-                        {dc.bg?<Pill {...dc} small>{DIVISION_LABEL[p.division_requested]||"—"}</Pill>:<span style={{ color:"#5B6270",fontSize:12 }}>—</span>}
+                        {dc.bg?<Pill {...dc} small>{DIVISION_LABEL[p.division_requested]||"—"}</Pill>
+                          :p.last_played_division&&DIVISION_LABEL[p.last_played_division]
+                            ?<span data-testid="last-played-division" title={`Last played in ${DIVISION_LABEL[p.last_played_division]}${p.last_played_year?` (${p.last_played_year})`:""}. Not a 2027 sign-up.`}
+                               style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",fontStyle:"italic" }}>
+                               {DIVISION_LABEL[p.last_played_division]}{p.last_played_year?` ’${String(p.last_played_year).slice(-2)}`:""}<span style={{ fontStyle:"normal",marginLeft:4,fontSize:10,opacity:.8 }}>last played</span>
+                             </span>
+                            :<span style={{ color:"#5B6270",fontSize:12 }}>—</span>}
                         {ageWarning&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#991B1B",marginTop:2 }}>⚠ Age {p.age} — 45A requires 45+</div>}
                       </td>}
 
