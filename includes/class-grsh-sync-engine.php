@@ -646,7 +646,7 @@ class GRSH_Sync_Engine {
             // Update mutable fields — preserve committee overrides
             $update_fields = array_intersect_key( $player_data, array_flip( [
                 'first_name', 'last_name', 'phone',
-                'age', 'skill_tier_reported', 'current_league',
+                'skill_tier_reported', 'current_league',
                 'years_experience', 'position', 'jersey_size',
                 'tshirt_size', 'tshirt_type', 'notes',
                 'is_alternate',

@@ -338,7 +338,7 @@ function grsh_order_admin_submenu(): void {
 add_action( 'admin_menu', 'grsh_order_admin_submenu', 999 );
 
 /**
- * Thin group labels in the GRSH submenu. Pure CSS, so there is nothing to break: a browser without :has() just shows the plain list.
+ * Thin divider lines between groups in the GRSH submenu. Pure CSS, so there is nothing to break: a browser without :has() just shows the plain list.
  */
 function grsh_submenu_group_css(): void {
     $groups = [
@@ -350,7 +350,8 @@ function grsh_submenu_group_css(): void {
     ];
     $css = '';
     foreach ( $groups as $slug => $label ) {
-        $css .= '#adminmenu .wp-submenu li:has(> a[href$="page=' . $slug . '"])::before{content:"' . $label . '";display:block;padding:9px 12px 2px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#a7aaad;pointer-events:none}';
+        // A divider line only. Text labels read as extra greyed-out menu items.
+        $css .= '#adminmenu .wp-submenu li:has(> a[href$="page=' . $slug . '"]){border-top:1px solid #3c434a;margin-top:6px;padding-top:6px}';
     }
     $css .= '#adminmenu .wp-submenu li:has(> a[href$="page=grsh-tm-settings"]){border-top:1px solid #3c434a;margin-top:8px;padding-top:4px}';
     echo '<style id="grsh-submenu-groups">' . $css . '</style>' . "\n"; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static strings defined above

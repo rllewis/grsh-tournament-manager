@@ -80,7 +80,7 @@ class GRSH_Field_Mapper {
 
             'age' => [
                 'field_id'  => '11',
-                'table'     => self::TABLE_PLAYERS,
+                'table'     => self::TABLE_REGISTRATIONS, // age lives on wp_grsh_registrations, not wp_grsh_players
                 'column'    => 'age',
                 'type'      => 'integer',
                 'required'  => true,
