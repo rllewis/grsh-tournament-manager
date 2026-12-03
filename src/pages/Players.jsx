@@ -1129,7 +1129,44 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove, invite })
 }
 
 // ─── Main Players component ───────────────────────────────────────────────────
-// Division health: one row per division, worked out from the player list already on this page.
+// Export log: administrators can see who downloaded or copied player contact details, and when.
+const EXPORT_KIND={ csv_export:"Downloaded CSV", emails_copied:"Copied email addresses", email_draft:"Opened an email draft" };
+function ExportLogModal({ onClose }) {
+  const [state,setState]=useState({ loading:true,entries:[],error:"" });
+  useEffect(()=>{
+    if(!IS_LIVE){ setState({ loading:false,entries:[],error:"Not available in demo mode." }); return; }
+    fetch(`${API}/players/export-log`,{headers:{"X-WP-Nonce":NONCE}})
+      .then(r=>r.ok?r.json():Promise.reject(r.status))
+      .then(d=>setState({ loading:false,entries:d.entries||[],error:"" }))
+      .catch(s=>setState({ loading:false,entries:[],error:s===403?"Only administrators can read this log.":"Could not load the log. If this is new, the PHP file has not been uploaded yet." }));
+  },[]);
+  useEffect(()=>{ const k=(e)=>{ if(e.key==="Escape") onClose(); }; window.addEventListener("keydown",k); return ()=>window.removeEventListener("keydown",k); },[onClose]);
+  const mono={ fontFamily:"'DM Mono',monospace" };
+  const th={ ...mono,fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".07em",textAlign:"left",padding:"6px 8px",borderBottom:"1px solid #E8E6DF" };
+  const td={ ...mono,fontSize:12,color:"#1a1a2e",padding:"8px",borderBottom:"1px solid #F0EEE8",verticalAlign:"top" };
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Export log" style={{ position:"fixed",inset:0,background:"rgba(20,20,40,.45)",zIndex:100000,display:"flex",alignItems:"center",justifyContent:"center" }} onClick={onClose}>
+      <div onClick={e=>e.stopPropagation()} style={{ background:"#fff",borderRadius:14,padding:"22px 24px",width:"min(920px,95vw)",maxHeight:"85vh",overflowY:"auto",boxShadow:"0 24px 60px rgba(0,0,0,.25)" }}>
+        <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4 }}>
+          <h2 style={{ fontFamily:"'Fraunces',serif",fontSize:20,fontWeight:700,color:"#1a1a2e",margin:0 }}>Export log</h2>
+          <button onClick={onClose} aria-label="Close" style={{ background:"none",border:"none",fontSize:16,cursor:"pointer",color:"#5B6270" }}>✕</button>
+        </div>
+        <p style={{ ...mono,fontSize:12,color:"#5B6270",margin:"0 0 12px" }}>The newest 50 times someone downloaded a CSV, copied addresses or opened an email draft from this page. It records how many players, never their addresses.</p>
+        {state.loading&&<p style={{ ...mono,fontSize:12 }}>Loading...</p>}
+        {state.error&&<p role="alert" style={{ ...mono,fontSize:12,color:"#991B1B" }}>{state.error}</p>}
+        {!state.loading&&!state.error&&state.entries.length===0&&<p style={{ ...mono,fontSize:12,color:"#5B6270" }}>Nothing recorded yet. Entries appear after the next export, copy or draft.</p>}
+        {state.entries.length>0&&(
+          <table style={{ width:"100%",borderCollapse:"collapse" }}>
+            <thead><tr><th style={th}>When</th><th style={th}>Who</th><th style={th}>What</th><th style={th}>Players</th><th style={th}>Filters in use</th></tr></thead>
+            <tbody>{state.entries.map(e=>(
+              <tr key={e.id}><td style={td}>{e.at}</td><td style={td}>{e.who}</td><td style={td}>{EXPORT_KIND[e.kind]||e.kind}</td><td style={td}>{e.count} ({e.with_email} with email)</td><td style={td}>{e.filters}</td></tr>
+            ))}</tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}// Division health: one row per division, worked out from the player list already on this page.
 function DivisionHealthModal({ players, onClose, onShow }) {
   const rows=useMemo(()=>divisionHealth({players,caps:DIV_REG.caps,order:DIV_REG.order,labels:DIV_REG.labels}),[players]);
   useEffect(()=>{ const k=(e)=>{ if(e.key==="Escape") onClose(); }; window.addEventListener("keydown",k); return ()=>window.removeEventListener("keydown",k); },[onClose]);
@@ -1250,6 +1287,7 @@ function SectionNav({ current }) {
   const [refreshing,setRefreshing]=useState(false);
   const [showMore,setShowMore]=useState(false);
   const [showHealth,setShowHealth]=useState(false);
+  const [showExportLog,setShowExportLog]=useState(false);
   const [overviewOpen,setOverviewOpen]=useState(()=>{ try{ return localStorage.getItem("grsh_players_overview")!=="0"; }catch{ return true; } });
   const [shortcutsOn,setShortcutsOn]=useState(()=>{ try{ return localStorage.getItem("grsh_players_shortcuts")!=="0"; }catch{ return true; } });
   const urlReady=useRef(false);  const searchRef = useRef();
@@ -1579,10 +1617,21 @@ function SectionNav({ current }) {
     return counts;
   },[filtered]);
 
+  // Audit trail: records that an export, copy or draft happened. Counts and filter NAMES only, never addresses or the search text itself.
+  const logExport=async(kind,list)=>{
+    if(!IS_LIVE) return;
+    const bits=[search&&"text search",filterDiv&&`division ${DIVISION_LABEL[filterDiv]||filterDiv}`,filterPos&&`position ${filterPos}`,filterStatus&&`status ${filterStatus}`,filterPayment&&`payment ${filterPayment}`,filterType&&`type ${filterType}`,filterWarn&&"warnings only",scope!=="all"&&`scope ${scope}`,funnel&&`funnel ${funnel}`,queueKey&&`queue ${queueKey}`,selectedIds.size>0&&`${selectedIds.size} hand-picked`].filter(Boolean);
+    try{
+      const res=await fetch(`${API}/players/export-log`,{method:"POST",headers:{"Content-Type":"application/json","X-WP-Nonce":NONCE},body:JSON.stringify({kind,count:list.length,with_email:recipientEmails(list).length,filters:bits.join("; ")||"no filters"})});
+      if(!res.ok) throw new Error(String(res.status));
+    }catch{ showToast("Warning: this could not be written to the audit log. Tell an administrator.",8000); }
+  };
+
   // Email: this page does NOT send mail. It copies the addresses and opens a draft in the admin's own email app.
   const handleSendEmail=(subject,body)=>{
     const targets=selectedIds.size>0?players.filter(p=>selectedIds.has(p.id)):filtered;
     const addrs=targets.map(p=>p.email).filter(Boolean);
+    logExport("email_draft",targets);
     let copied=false;
     try{ navigator.clipboard?.writeText(addrs.join(", ")); copied=true; }catch{}
     if(addrs.length<=40){
@@ -1593,7 +1642,7 @@ function SectionNav({ current }) {
   };
 
   // Export CSV
-  const exportCSV=()=>{
+  const exportCSV=()=>{ logExport("csv_export",filtered);
     const rows=[["Last","First","Email","Phone","Division","Position","Tier","Score","Age","Type","Payment","Status","Jersey"],
       ...filtered.map(p=>[p.last_name,p.first_name,p.email,p.phone||"",DIVISION_LABEL[p.division_requested]||"",POSITION_LABEL[p.position]||"",p.skill_tier_assigned||p.skill_tier_reported,computeScore(p.skill_tier_reported,p.years_experience,p.committee_score_adjustment).toFixed(1),p.age,p.player_type,p.payment_status,p.status,p.jersey_size||""])];
     // Quote every cell, double any quotes, and defuse cells that start with = + - @ (spreadsheet formula injection from registrant-typed text).
@@ -1672,6 +1721,7 @@ function SectionNav({ current }) {
           }catch{}
         }}/>}
       {showEmail&&<BatchEmailModal players={selectedIds.size>0?players.filter(p=>selectedIds.has(p.id)):filtered} onClose={()=>setShowEmail(false)} onSend={handleSendEmail}/>}
+      {showExportLog&&<ExportLogModal onClose={()=>setShowExportLog(false)}/>}
       {showHealth&&<DivisionHealthModal players={players} onClose={()=>setShowHealth(false)} onShow={(div)=>{ clearFilters(); setScope("registered"); setFilterDiv(div); setShowHealth(false); }}/>}
 
       {/* #23 Shortcut card */}
@@ -1734,6 +1784,7 @@ function SectionNav({ current }) {
               <div style={{ position:"relative" }}>
                 <button onClick={()=>setShowMore(m=>!m)} aria-expanded={showMore} aria-haspopup="true" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>More ▾</button>
                 {showMore&&<><div onClick={()=>setShowMore(false)} style={{ position:"fixed",inset:0,zIndex:150 }}/><div className="p-more-menu" onClick={e=>{ if(e.target.closest("button")&&!e.target.closest(".p-col-wrap")) setShowMore(false); }}>
+              <button onClick={()=>setShowExportLog(true)} title="Who downloaded or copied player contact details (administrators only)" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>🔒 Export log</button>
               <button onClick={()=>setShowHealth(true)} title="Fill, paid, goalies and sign-up pace for each division" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>📊 Division health</button>
               {/* WOW 4 draft preview */}
               <button onClick={()=>setShowDraftPrev(true)} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#EEF2FF",border:"1px solid #C7D2FE",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>⬡ Draft preview</button>
@@ -1964,7 +2015,7 @@ function SectionNav({ current }) {
               <div role="region" aria-label="Actions for these results" style={{ display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",padding:"8px 12px",marginBottom:8,background:"#F5F7FF",border:"1px solid #C7D2FE",borderRadius:8,fontFamily:"'DM Mono',monospace",fontSize:12,color:"#1a1a2e" }}>
                 <span><strong>{filtered.length}</strong> player{filtered.length!==1?"s":""} match · <strong>{em.length}</strong> email address{em.length!==1?"es":""}{noEmail>0&&` (${noEmail} with no email or sharing one)`}. Nothing is sent from here.</span>
                 <button style={btn} onClick={()=>setSelectedIds(new Set(filtered.map(p=>p.id)))}>Select all {filtered.length}</button>
-                <button style={btn} onClick={()=>{ try{ navigator.clipboard?.writeText(em.join(", ")); showToast(`Copied ${em.length} address${em.length!==1?"es":""}. Nothing was sent.`); }catch{ showToast("Could not copy"); } }}>Copy emails</button>
+                <button style={btn} onClick={()=>{ logExport("emails_copied",filtered); try{ navigator.clipboard?.writeText(em.join(", ")); showToast(`Copied ${em.length} address${em.length!==1?"es":""}. Nothing was sent.`); }catch{ showToast("Could not copy"); } }}>Copy emails</button>
                 <button style={btn} onClick={()=>{ setSelectedIds(new Set(filtered.map(p=>p.id))); setShowEmail(true); }}>Draft email to these {filtered.length}…</button>
               </div>
             );

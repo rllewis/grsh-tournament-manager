@@ -58,6 +58,20 @@ class GRSH_Players {
             'permission_callback' => [ __CLASS__, 'check_permission' ],
         ] );
 
+        // Export / email audit trail. Counts and a filter summary only, never addresses.
+        register_rest_route( 'grsh/v1', '/players/export-log', [
+            [
+                'methods'             => 'POST',
+                'callback'            => [ __CLASS__, 'record_export' ],
+                'permission_callback' => [ __CLASS__, 'check_permission' ],
+            ],
+            [
+                'methods'             => WP_REST_Server::READABLE,
+                'callback'            => [ __CLASS__, 'list_exports' ],
+                'permission_callback' => [ __CLASS__, 'check_admin_only' ],
+            ],
+        ] );
+
         register_rest_route( 'grsh/v1', '/players/(?P<id>\d+)', [
             'methods'             => 'PATCH',
             'callback'            => [ __CLASS__, 'update_player' ],
@@ -218,6 +232,90 @@ class GRSH_Players {
 
         return new WP_REST_Response( [ 'ok' => true, 'kept_id' => $keep_id, 'removed_id' => $remove_id, 'moved' => $moved ], 200 );
     }
+
+    // -------------------------------------------------------------------------
+    // Export audit trail
+    //   POST /grsh/v1/players/export-log  { kind, count, with_email, filters }
+    //   GET  /grsh/v1/players/export-log  (administrators only, newest 50)
+    // The Players page never sends mail itself. It logs the moments an admin
+    // downloads a CSV, copies addresses, or opens an email draft, so there is a
+    // record of who took player contact details out of the system, and when.
+    // -------------------------------------------------------------------------
+
+    const EXPORT_ACTIONS = [
+        'csv_export'    => 'players_csv_export',
+        'emails_copied' => 'players_emails_copied',
+        'email_draft'   => 'players_email_draft',
+    ];
+
+    public static function check_admin_only(): bool {
+        return current_user_can( 'manage_options' );
+    }
+
+    public static function record_export( WP_REST_Request $request ) {
+        global $wpdb;
+        $j = $request->get_json_params();
+        $j = is_array( $j ) ? $j : [];
+
+        $kind = sanitize_key( (string) ( $j['kind'] ?? '' ) );
+        if ( ! isset( self::EXPORT_ACTIONS[ $kind ] ) ) {
+            return new WP_REST_Response( [ 'error' => 'Unknown export type.' ], 400 );
+        }
+        $count      = min( 100000, max( 0, (int) ( $j['count'] ?? 0 ) ) );
+        $with_email = min( $count, max( 0, (int) ( $j['with_email'] ?? 0 ) ) );
+        $filters    = sanitize_text_field( (string) ( $j['filters'] ?? '' ) );
+        $filters    = function_exists( 'mb_substr' ) ? mb_substr( $filters, 0, 300 ) : substr( $filters, 0, 300 );
+
+        $u  = wp_get_current_user();
+        $ok = $wpdb->insert( "{$wpdb->prefix}grsh_audit_logs", [
+            'season_id'    => self::get_season_id(),
+            'wp_user_id'   => get_current_user_id() ?: 0,
+            'user_display' => ( $u && $u->exists() ) ? $u->display_name : 'Unknown',
+            'action'       => self::EXPORT_ACTIONS[ $kind ],
+            'object_type'  => 'players_export',
+            'object_id'    => null,
+            'after_value'  => wp_json_encode( [ 'count' => $count, 'with_email' => $with_email, 'filters' => $filters ] ),
+            'notes'        => sprintf( '%d players, %d with an email address', $count, $with_email ),
+            'ip_address'   => $_SERVER['REMOTE_ADDR'] ?? null,
+        ] );
+        if ( $ok === false ) {
+            return new WP_REST_Response( [ 'error' => 'Could not write the audit log.' ], 500 );
+        }
+        return new WP_REST_Response( [ 'ok' => true ], 200 );
+    }
+
+    public static function list_exports( WP_REST_Request $request ): WP_REST_Response {
+        global $wpdb;
+        $in   = "'" . implode( "','", array_values( self::EXPORT_ACTIONS ) ) . "'";
+        $rows = $wpdb->get_results(
+            "SELECT id, user_display, action, after_value, created_at
+               FROM {$wpdb->prefix}grsh_audit_logs
+              WHERE action IN ($in)
+              ORDER BY id DESC
+              LIMIT 50",
+            ARRAY_A
+        );
+        $kinds = array_flip( self::EXPORT_ACTIONS );
+        $out   = [];
+        foreach ( (array) $rows as $r ) {
+            $a     = json_decode( (string) $r['after_value'], true );
+            $a     = is_array( $a ) ? $a : [];
+            $out[] = [
+                'id'         => (int) $r['id'],
+                'who'        => (string) $r['user_display'],
+                'kind'       => $kinds[ $r['action'] ] ?? $r['action'],
+                'count'      => (int) ( $a['count'] ?? 0 ),
+                'with_email' => (int) ( $a['with_email'] ?? 0 ),
+                'filters'    => (string) ( $a['filters'] ?? '' ),
+                'at'         => (string) $r['created_at'],
+            ];
+        }
+        return new WP_REST_Response( [ 'entries' => $out ], 200 );
+    }
+
+    // -------------------------------------------------------------------------
+    // Permissions
+    // -------------------------------------------------------------------------
 
     public static function check_permission(): bool {
         return current_user_can( 'manage_options' )

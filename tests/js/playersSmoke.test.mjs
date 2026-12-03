@@ -79,6 +79,19 @@ if (more) {
     });
     await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     t("Escape closes it", () => assert(!document.querySelector('[role="dialog"][aria-label="Division health"]'), "still open"));
+    await click(more);
+    const el = byText("button", /Export log/);
+    t("Export log menu item", () => assert(el, "missing"));
+    if (el) {
+      await click(el);
+      await flush();
+      t("Export log opens and says why it is empty in demo mode", () => {
+        const d = document.querySelector('[role="dialog"][aria-label="Export log"]');
+        assert(d, "no dialog");
+        assert(/demo mode/i.test(d.textContent), "no demo-mode message");
+      });
+      await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    }
   }
 }
 
