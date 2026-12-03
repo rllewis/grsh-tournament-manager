@@ -2,9 +2,12 @@ import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { normalizeDivisions, applyDivisions, capacityView, offListCount } from "../lib/divisionsEngine";
 import { computeScore, formatReturningBadge } from "../lib/playerScoring";
 import CommitteeAdjustmentEditor from "../components/CommitteeAdjustmentEditor";
+import { isWarn, needsInfo, ageBad, warnReasons, nlSearch, nlExplain } from "../lib/playerSearch";
 
 const API   = window.grshConfig?.apiUrl || "/wp-json/grsh/v1";
 const NONCE = window.grshConfig?.nonce  || "";
+// True on the real site. Demo data is only ever used when this page runs outside WordPress.
+const IS_LIVE = !!window.grshConfig?.apiUrl;
 
 // ─── Mock data ────────────────────────────────────────────────────────────────
 const MOCK_PLAYERS = [
@@ -24,20 +27,17 @@ const MOCK_PLAYERS = [
 
 const DIV_CAPS = { gold_open:30,"45a":24,senior_b:32,senior_c:24,womens:24 };
 const DIVISION_LABEL = { gold_open:"Gold Open","45a":"45A",senior_b:"Senior B",senior_c:"Senior C",womens:"Womens" };
-const DIVISION_COLOR = {
-  gold_open:{ bg:"#FEF9E7",color:"#92601A",border:"#F5D77E" },
-  "45a":    { bg:"#E8F6F8",color:"#1A5F6B",border:"#9DD5DC" },
-  senior_b: { bg:"#F3EEF9",color:"#4A3070",border:"#C4AEED" },
-  senior_c: { bg:"#FDF0E8",color:"#7A3318",border:"#F5B993" },
-  womens:   { bg:"#FBEAF0",color:"#6B1A3A",border:"#F4C0D1" },
-};
+// Divisions, positions and tiers are labels, not alarms: one calm look, so red/amber/green only ever mean status.
+const NEUTRAL_PILL = { bg:"#EEF0F4",color:"#2F3A4B",border:"#D5D9E2" };
+const DIVISION_COLOR = { gold_open:NEUTRAL_PILL,"45a":NEUTRAL_PILL,senior_b:NEUTRAL_PILL,senior_c:NEUTRAL_PILL,womens:NEUTRAL_PILL };
+const divColor = (k) => (k ? NEUTRAL_PILL : {});
+
 const POSITION_LABEL = { defenseman:"Defense",center:"Center",winger:"Winger",goaltender:"Goalie" };
 const POSITION_COLOR = {
-  defenseman:{ bg:"#E8F0FE",color:"#1A3F8F" },
-  center:    { bg:"#E8F8EF",color:"#1A5C35" },
-  winger:    { bg:"#FDF3E8",color:"#7A4A18" },
-  goaltender:{ bg:"#FCE8E8",color:"#7A1818" },
+  defenseman:NEUTRAL_PILL, center:NEUTRAL_PILL, winger:NEUTRAL_PILL,
+  goaltender:{ bg:"#1a1a2e",color:"#D4A017",border:"#1a1a2e" },
 };
+
 const STATUS_COLOR = {
   returning:     { bg:"#EEF2FF",color:"#3730A3" },
   registered:    { bg:"#F3F4F6",color:"#374151" },
@@ -54,13 +54,14 @@ const PAYMENT_COLOR = {
   refunded:{ bg:"#FEE2E2",color:"#991B1B" },
 };
 const TIER_COLOR = (t) => {
-  if(!t) return { bg:"#F3F4F6",color:"#6B7280" };
+  if(!t) return { bg:"#F3F4F6",color:"#4B5563" };
   const f=t[0];
-  if(f==="A") return { bg:"#FCE8E8",color:"#7A1818" };
-  if(f==="B") return { bg:"#FEF0E8",color:"#7A4518" };
-  if(f==="C") return { bg:"#FEF9E7",color:"#7A5A18" };
-  return { bg:"#E8F0FE",color:"#1A3F8F" };
+  if(f==="A") return { bg:"#DBE4FF",color:"#1E3A8A" };
+  if(f==="B") return { bg:"#E6EDFF",color:"#2B4A9A" };
+  if(f==="C") return { bg:"#EEF2FF",color:"#3B5BA9" };
+  return { bg:"#F3F4F6",color:"#4B5563" };
 };
+
 const TIERS = ["A1","A2","A3","B1","B2","B3","C1","C2","R1","R2","R3"];
 const ALL_DIVISIONS = ["gold_open","45a","senior_b","senior_c","womens"];   // replaced in place by Settings (GET /players/divisions)
 const DIV_REG = { order:ALL_DIVISIONS, labels:DIVISION_LABEL, caps:DIV_CAPS, formats:{}, info:{} };
@@ -69,50 +70,19 @@ const ALL_POSITIONS = ["defenseman","center","winger","goaltender"];
 const ALL_STATUSES  = ["returning","registered","approved","draft_eligible","assigned","withdrawn"];
 const ALL_PAYMENTS  = ["paid","pending","waived","refunded"];
 const PAGE_SIZE = 50;
+const VIEWS_KEY = "grsh_players_views_v1";
 const CURRENT_YEAR = 2027;
 // Attention-queue predicates (key → who is affected)
 const QUEUE_FILTERS = {
   unpaid_on_team: (p)=>p.registered_this_season!==false&&["approved","draft_eligible","assigned"].includes(p.status)&&p.payment_status==="pending",
-  incomplete:     (p)=>p.registered_this_season!==false&&(!p.position||!p.division_requested),
+  incomplete:     needsInfo,
+  age_mismatch:   (p)=>p.registered_this_season!==false&&!!ageBad(p),
+  imported_only:  (p)=>p.registered_this_season!==false&&/historical import/i.test(p.notes||""),
   sandbagging:    (p)=>!!p.sandbagging_flag,
   duplicates:     (p,ctx)=>ctx.dupIds.has(p.id),
 };
 
-// WOW 1: Natural language search parser
-const NL_PATTERNS = [
-  { re:/(\w+)\s+tier/i,   handler:(m,p)=>p.skill_tier_reported?.toLowerCase().startsWith(m[1].toLowerCase()) },
-  { re:/unpaid|pending/i, handler:(_,p)=>p.payment_status==="pending" },
-  { re:/paid\b/i,         handler:(_,p)=>p.payment_status==="paid" },
-  { re:/gold open/i,      handler:(_,p)=>p.division_requested==="gold_open" },
-  { re:/45a/i,            handler:(_,p)=>p.division_requested==="45a" },
-  { re:/senior b/i,       handler:(_,p)=>p.division_requested==="senior_b" },
-  { re:/senior c/i,       handler:(_,p)=>p.division_requested==="senior_c" },
-  { re:/womens?/i,         handler:(_,p)=>p.division_requested==="womens" },
-  { re:/winger/i,         handler:(_,p)=>p.position==="winger" },
-  { re:/defense/i,        handler:(_,p)=>p.position==="defenseman" },
-  { re:/center/i,         handler:(_,p)=>p.position==="center" },
-  { re:/goalie|goaltender/i,handler:(_,p)=>p.position==="goaltender" },
-  { re:/warning|sandbag/i,handler:(_,p)=>p.sandbagging_flag },
-  { re:/approved/i,       handler:(_,p)=>p.status==="approved" },
-  { re:/draft eligible/i, handler:(_,p)=>p.status==="draft_eligible" },
-  { re:/registered/i,     handler:(_,p)=>p.status==="registered" },
-  { re:/returning/i,      handler:(_,p)=>p.history_seasons>0 },
-  { re:/new player/i,     handler:(_,p)=>p.history_seasons===0 },
-  { re:/over (\d+)/i,     handler:(m,p)=>parseInt(p.age||0)>parseInt(m[1]) },
-  { re:/under (\d+)/i,    handler:(m,p)=>parseInt(p.age||0)<parseInt(m[1]) },
-  { re:/score.*?(\d+)/i,  handler:(m,p)=>computeScore(p.skill_tier_reported,p.years_experience,p.committee_score_adjustment)>=parseFloat(m[1]) },
-  { re:/incomplete/i,     handler:(_,p)=>p.registered_this_season!==false&&(!p.position||!p.division_requested||!p.payment_status) },
-  { re:/sub|alternate/i,  handler:(_,p)=>p.player_type==="sub" },
-];
-function nlSearch(query, players) {
-  const q = query.trim().toLowerCase();
-  if (!q) return players;
-  const matchers = NL_PATTERNS.map(({re,handler})=>{const m=q.match(re);return m?p=>handler(m,p):null}).filter(Boolean);
-  if (!matchers.length) {
-    return players.filter(p=>`${p.first_name} ${p.last_name} ${p.email} ${p.skill_tier_reported}`.toLowerCase().includes(q));
-  }
-  return players.filter(p=>matchers.every(fn=>fn(p)));
-}
+// Smart search and the warning rules live in ../lib/playerSearch (tested), so the chip, filter, row icon and search always agree.
 
 // Suggested NL queries — WOW 1
 const NL_SUGGESTIONS = [
@@ -158,7 +128,7 @@ function Pill({ bg,color,border,children,small }) {
 function ScoreBar({ score, min, max, label }) {
   const pct = max>min ? ((score-min)/(max-min))*100 : 50;
   const avg  = (min+max)/2;
-  const col  = score>=avg?"#166534":score>=avg*0.85?"#92400E":"#991B1B";
+  const col  = score>=avg?"#1a1a2e":"#5B6270";
   return (
     <div style={{ display:"flex",alignItems:"center",gap:6 }}>
       <div style={{ width:52,height:5,background:"#F0EEE8",borderRadius:99,overflow:"hidden",flexShrink:0,position:"relative" }}>
@@ -168,7 +138,7 @@ function ScoreBar({ score, min, max, label }) {
           width:1,height:9,background:"#D0CEC6" }}/>
       </div>
       <span style={{ fontFamily:"'Fraunces',serif",fontSize:13,fontWeight:700,
-        color:col,whiteSpace:"nowrap" }} title={`Score ${score.toFixed(1)} · Range ${min}–${max}`}>
+        color:col,whiteSpace:"nowrap" }} title={`Draft score ${score.toFixed(1)} = tier points + years of experience + committee adjustment. The bar compares this player with the pool (${min} to ${max}).`}>
         {score.toFixed(1)}
       </span>
     </div>
@@ -181,8 +151,8 @@ function CopyBtn({ value, label }) {
   return (
     <button onClick={e=>{e.stopPropagation();navigator.clipboard?.writeText(value);setCopied(true);setTimeout(()=>setCopied(false),2000);}}
       style={{ background:"none",border:"none",cursor:"pointer",padding:"2px 4px",
-        fontFamily:"'DM Mono',monospace",fontSize:10,
-        color:copied?"#166534":"#bbb",transition:"color .2s" }}
+        fontFamily:"'DM Mono',monospace",fontSize:11,
+        color:copied?"#166534":"#5B6270",transition:"color .2s" }}
       title={`Copy ${label}`}>{copied?"✓":"⎘"}</button>
   );
 }
@@ -194,7 +164,7 @@ function ReturningBadge({ seasons }) {
   const label=n>=4?"Y4+":n>=3?"Y3":n>=2?"Y2":"Y1";
   const bg=n>=4?"#1a1a2e":n>=3?"#3B1F5E":n>=2?"#1F4E3B":"#F6F5F0";
   const col=n>=4?"#D4A017":n>=3?"#C4AEED":n>=2?"#86EFAC":"#888";
-  return <span style={{ fontFamily:"'DM Mono',monospace",fontSize:8,fontWeight:700,
+  return <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:700,
     background:bg,color:col,padding:"1px 5px",borderRadius:3,marginLeft:4 }}
     title={`Returning: ${seasons.join(", ")}`}>{label}</span>;
 }
@@ -202,7 +172,7 @@ function ReturningBadge({ seasons }) {
 // #21 History indicator
 function HistoryDot({ seasons }) {
   if(!seasons) return null;
-  return <span style={{ fontSize:10,cursor:"default" }}
+  return <span style={{ fontSize:11,cursor:"default" }}
     title={`${seasons} season${seasons!==1?"s":""} on record`}>📋</span>;
 }
 
@@ -229,11 +199,11 @@ function StatusStepper({ value, onChange }) {
         return (
           <div key={s} style={{ display:"flex",alignItems:"center",flex:s==="withdrawn"?"none":1 }}>
             <div onClick={()=>onChange(s)} title={LABELS[s]} style={{
-              fontFamily:"'DM Mono',monospace",fontSize:9,textTransform:"uppercase",
+              fontFamily:"'DM Mono',monospace",fontSize:11,textTransform:"uppercase",
               letterSpacing:".05em",padding:"5px 10px",borderRadius:99,cursor:"pointer",
               whiteSpace:"nowrap",
               background:isActive?col.bg:isPast?"#F0FDF4":"#F6F5F0",
-              color:isActive?col.color:isPast?"#166534":"#aaa",
+              color:isActive?col.color:isPast?"#166534":"#5B6270",
               border:`1px solid ${isActive?col.color:isPast?"#BBF7D0":"#E8E6DF"}`,
               fontWeight:isActive?600:400,
             }}>{isPast&&!isActive?"✓ ":""}{LABELS[s]}</div>
@@ -252,13 +222,13 @@ function TierScale({ value, onChange }) {
     <div style={{ display:"flex",flexDirection:"column",gap:6,marginTop:8 }}>
       {groups.map(group=>(
         <div key={group[0][0]} style={{ display:"flex",gap:4,alignItems:"center" }}>
-          <span style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#bbb",width:12,textAlign:"center" }}>{group[0][0]}</span>
+          <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",width:12,textAlign:"center" }}>{group[0][0]}</span>
           {group.map(t=>{
             const tc=TIER_COLOR(t),active=value===t;
             return <button key={t} onClick={()=>onChange(t)} style={{
-              fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:active?700:400,
+              fontFamily:"'DM Mono',monospace",fontSize:12,fontWeight:active?700:400,
               padding:"4px 10px",borderRadius:6,cursor:"pointer",
-              background:active?tc.bg:"#F6F5F0",color:active?tc.color:"#888",
+              background:active?tc.bg:"#F6F5F0",color:active?tc.color:"#5B6270",
               border:`1px solid ${active?tc.color:"#E8E6DF"}`,transition:"all .12s" }}>{t}</button>;
           })}
         </div>
@@ -273,11 +243,11 @@ function FieldHelp({ text }) {
   return (
     <span style={{ position:"relative",display:"inline-block",marginLeft:4 }}>
       <span onClick={e=>{e.stopPropagation();setShow(s=>!s)}}
-        style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#bbb",cursor:"pointer",
+        style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",cursor:"pointer",
           border:"1px solid #E8E6DF",borderRadius:"50%",padding:"0 4px" }}>?</span>
       {show&&<div style={{ position:"absolute",bottom:"120%",left:0,zIndex:100,
         background:"#1a1a2e",color:"#fff",borderRadius:8,padding:"10px 12px",
-        fontFamily:"'DM Mono',monospace",fontSize:10,lineHeight:1.6,
+        fontFamily:"'DM Mono',monospace",fontSize:11,lineHeight:1.6,
         minWidth:220,maxWidth:280,boxShadow:"0 8px 24px rgba(0,0,0,.3)" }}>
         {text}
         <div style={{ position:"absolute",bottom:-5,left:8,width:10,height:10,
@@ -304,7 +274,7 @@ function PipelineBar({ players, onStageClick }) {
   return (
     <div style={{ background:"#fff",border:"1px solid #E8E6DF",borderRadius:10,
       padding:"10px 14px",marginBottom:8 }}>
-      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",
+      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",
         textTransform:"uppercase",letterSpacing:".08em",marginBottom:10 }}>
         Registration pipeline
         {counts.approved>0&&counts.draft_eligible<counts.approved&&(
@@ -326,7 +296,7 @@ function PipelineBar({ players, onStageClick }) {
             onMouseLeave={e=>e.currentTarget.style.opacity="1"}>
             <div style={{ textAlign:"center" }}>
               <div style={{ fontFamily:"'Fraunces',serif",fontSize:14,fontWeight:700,color:"#fff",lineHeight:1 }}>{counts[st.key]}</div>
-              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:8,color:"rgba(255,255,255,.7)" }}>{st.label}</div>
+              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"rgba(255,255,255,.7)" }}>{st.label}</div>
             </div>
           </div>;
         })}
@@ -352,7 +322,7 @@ function DraftPreviewModal({ players, divisions, onClose }) {
           display:"flex",justifyContent:"space-between",alignItems:"center",
           background:"#1a1a2e" }}>
           <div>
-            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#D4A017",
+            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#D4A017",
               textTransform:"uppercase",letterSpacing:".1em",marginBottom:3 }}>Draft Preview Mode</div>
             <h2 style={{ fontFamily:"'Fraunces',serif",fontSize:18,fontWeight:700,color:"#fff",margin:0 }}>
               Simulated Draft Order
@@ -360,7 +330,7 @@ function DraftPreviewModal({ players, divisions, onClose }) {
           </div>
           <div style={{ display:"flex",gap:8,alignItems:"center" }}>
             <select value={div} onChange={e=>setDiv(e.target.value)}
-              style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"rgba(255,255,255,.1)",
+              style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"rgba(255,255,255,.1)",
                 border:"1px solid rgba(255,255,255,.2)",borderRadius:6,color:"#fff",
                 padding:"5px 10px",outline:"none" }}>
               {divisions.map(d=><option key={d} value={d}>{DIVISION_LABEL[d]||d}</option>)}
@@ -378,7 +348,7 @@ function DraftPreviewModal({ players, divisions, onClose }) {
             return (
               <>
                 {showRound&&<div key={`r${round}`} style={{ fontFamily:"'DM Mono',monospace",
-                  fontSize:9,color:"#aaa",textTransform:"uppercase",letterSpacing:".1em",
+                  fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".1em",
                   padding:"8px 0 4px",marginTop:i?12:0 }}>
                   Round {round}
                 </div>}
@@ -386,13 +356,13 @@ function DraftPreviewModal({ players, divisions, onClose }) {
                   padding:"8px 10px",borderRadius:8,marginBottom:4,
                   background:i%2===0?"#FAFAF8":"#fff",border:"1px solid #F0EEE8" }}>
                   <span style={{ fontFamily:"'Fraunces',serif",fontSize:14,fontWeight:700,
-                    color:"#aaa",minWidth:28,textAlign:"center" }}>#{i+1}</span>
+                    color:"#5B6270",minWidth:28,textAlign:"center" }}>#{i+1}</span>
                   <div style={{ flex:1 }}>
                     <span style={{ fontFamily:"'Fraunces',serif",fontSize:13,fontWeight:600,color:"#1a1a2e" }}>
                       {p.first_name} {p.last_name}
                     </span>
                     <ReturningBadge seasons={p.returning_seasons} />
-                    {p.sandbagging_flag&&<span style={{ marginLeft:6,fontSize:10 }}>⚠</span>}
+                    {p.sandbagging_flag&&<span style={{ marginLeft:6,fontSize:11 }}>⚠</span>}
                   </div>
                   <Pill {...tc} small>{p.skill_tier_assigned||p.skill_tier_reported}</Pill>
                   {p.position&&<Pill {...POSITION_COLOR[p.position]} small>{POSITION_LABEL[p.position]}</Pill>}
@@ -402,7 +372,7 @@ function DraftPreviewModal({ players, divisions, onClose }) {
               </>
             );
           })}
-          {divPlayers.length===0&&<p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#aaa",textAlign:"center",padding:"40px 0" }}>
+          {divPlayers.length===0&&<p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270",textAlign:"center",padding:"40px 0" }}>
             No players in {DIVISION_LABEL[div]||div}
           </p>}
         </div>
@@ -428,7 +398,7 @@ function DuplicateModal({ players, dismissed, onClose, onMerge, onDismiss }) {
     setBusy(null);
     if(msg) setErr(e=>({...e,[k]:msg}));
   };
-  const btn={ fontFamily:"'DM Mono',monospace",fontSize:11,padding:"5px 14px",borderRadius:6,cursor:"pointer" };
+  const btn={ fontFamily:"'DM Mono',monospace",fontSize:12,padding:"5px 14px",borderRadius:6,cursor:"pointer" };
   return (
     <div style={{ position:"fixed",inset:0,background:"rgba(0,0,0,.5)",zIndex:2000,
       display:"flex",alignItems:"center",justifyContent:"center",padding:"20px" }}>
@@ -439,17 +409,17 @@ function DuplicateModal({ players, dismissed, onClose, onMerge, onDismiss }) {
           <h2 style={{ fontFamily:"'Fraunces',serif",fontSize:17,fontWeight:700,color:"#1a1a2e",margin:0 }}>
             Possible Duplicates
           </h2>
-          <button onClick={onClose} style={{ background:"none",border:"none",fontSize:14,color:"#aaa",cursor:"pointer" }}>✕</button>
+          <button onClick={onClose} style={{ background:"none",border:"none",fontSize:14,color:"#5B6270",cursor:"pointer" }}>✕</button>
         </div>
         <div style={{ padding:"16px 22px",maxHeight:"60vh",overflowY:"auto" }}>
           {dupes.length===0?(
             <div style={{ textAlign:"center",padding:"32px 0" }}>
               <div style={{ fontSize:28,marginBottom:8 }}>✅</div>
               <p style={{ fontFamily:"'Fraunces',serif",fontSize:16,fontWeight:700,color:"#166534",margin:"0 0 4px" }}>No duplicates found</p>
-              <p style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#aaa",margin:0 }}>All player records appear unique.</p>
+              <p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270",margin:0 }}>All player records appear unique.</p>
             </div>
           ):(<>
-            <p style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#888",margin:"0 0 12px",lineHeight:1.5 }}>
+            <p style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",margin:"0 0 12px",lineHeight:1.5 }}>
               Same name does not always mean same person. Merge only when both records are the same human
               (e.g. two email addresses). Merging moves history, registrations and rosters onto the record you keep;
               it is refused automatically if both have a row for the same season.
@@ -462,7 +432,7 @@ function DuplicateModal({ players, dismissed, onClose, onMerge, onDismiss }) {
               return (
                 <div key={k} style={{ border:"1px solid #FDE68A",borderRadius:10,
                   padding:"12px 14px",marginBottom:10,background:"#FFFBEB" }}>
-                  <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#92400E",
+                  <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#92400E",
                     fontWeight:500,marginBottom:8 }}>⧉ {reason}</div>
                   <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:10 }}>
                     {[a,b].map(p=>(
@@ -471,14 +441,14 @@ function DuplicateModal({ players, dismissed, onClose, onMerge, onDismiss }) {
                         <div style={{ display:"flex",alignItems:"center",gap:6,marginBottom:2 }}>
                           <input type="radio" name={"keep-"+k} checked={keepId===p.id}
                             onChange={()=>setKeep(x=>({...x,[k]:p.id}))}/>
-                          <span style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:keepId===p.id?"#166534":"#aaa" }}>
+                          <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:keepId===p.id?"#166534":"#5B6270" }}>
                             {keepId===p.id?"KEEP":"merge away"}</span>
                         </div>
                         <div style={{ fontFamily:"'Fraunces',serif",fontSize:13,fontWeight:700,color:"#1a1a2e" }}>
                           {p.first_name} {p.last_name}
                         </div>
-                        <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#888",wordBreak:"break-all" }}>{p.email}</div>
-                        <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#888" }}>
+                        <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",wordBreak:"break-all" }}>{p.email}</div>
+                        <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270" }}>
                           {p.history_count||0} season{(p.history_count||0)!==1?"s":""} of history
                           {p.last_played_year?` · last ${p.last_played_year}`:""}
                           {p.registered_this_season?" · registered 2027":""}
@@ -486,13 +456,13 @@ function DuplicateModal({ players, dismissed, onClose, onMerge, onDismiss }) {
                       </label>
                     ))}
                   </div>
-                  {err[k]&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#991B1B",marginTop:8 }}>{err[k]}</div>}
+                  {err[k]&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#991B1B",marginTop:8 }}>{err[k]}</div>}
                   <div style={{ display:"flex",gap:8,marginTop:10 }}>
                     <button disabled={busy===k} onClick={()=>doMerge(a,b)}
                       style={{ ...btn,background:"#1a1a2e",color:"#D4A017",border:"none",opacity:busy===k?.6:1 }}>
                       {busy===k?"Merging…":"Merge into selected"}</button>
                     <button disabled={busy===k} onClick={()=>onDismiss(aid,bid)}
-                      style={{ ...btn,background:"#F6F5F0",border:"1px solid #E8E6DF",color:"#888" }}>Not a duplicate</button>
+                      style={{ ...btn,background:"#F6F5F0",border:"1px solid #E8E6DF",color:"#5B6270" }}>Not a duplicate</button>
                   </div>
                 </div>
               );
@@ -516,7 +486,7 @@ function BatchEmailModal({ players, onClose, onSend }) {
         <div style={{ padding:"18px 22px 14px",borderBottom:"1px solid #F0EEE8",
           display:"flex",justifyContent:"space-between",background:"#1a1a2e" }}>
           <div>
-            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#D4A017",
+            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#D4A017",
               textTransform:"uppercase",letterSpacing:".1em",marginBottom:3 }}>Batch Email</div>
             <h2 style={{ fontFamily:"'Fraunces',serif",fontSize:17,fontWeight:700,color:"#fff",margin:0 }}>
               Email {players.length} player{players.length!==1?"s":""}
@@ -525,7 +495,7 @@ function BatchEmailModal({ players, onClose, onSend }) {
           <button onClick={onClose} style={{ background:"none",border:"none",color:"#D4A017",fontSize:16,cursor:"pointer" }}>✕</button>
         </div>
         <div style={{ padding:"16px 22px" }}>
-          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",
+          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",
             marginBottom:10 }}>
             To: {players.slice(0,4).map(p=>`${p.first_name} ${p.last_name}`).join(", ")}
             {players.length>4&&` + ${players.length-4} more`}
@@ -542,8 +512,8 @@ function BatchEmailModal({ players, onClose, onSend }) {
               rows={6} placeholder="Hi {first_name},\n\nThis is a reminder that…"
               style={{ ...inputS,resize:"vertical" }} />
           </div>
-          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#aaa",marginBottom:14 }}>
-            {"{first_name}"} will be personalized for each recipient.
+          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",marginBottom:14 }}>
+            Nothing is sent from this page. This copies the addresses and opens a draft in your email app. Merge fields like {"{first_name}"} are not filled in.
           </div>
           <div style={{ display:"flex",gap:10 }}>
             <button onClick={onClose} style={{ flex:1,fontFamily:"'DM Mono',monospace",fontSize:12,
@@ -553,7 +523,7 @@ function BatchEmailModal({ players, onClose, onSend }) {
               style={{ flex:2,fontFamily:"'DM Mono',monospace",fontSize:12,fontWeight:500,
                 background:subject&&body?"#1a1a2e":"#ccc",color:"#D4A017",border:"none",
                 padding:"10px",borderRadius:8,cursor:subject&&body?"pointer":"not-allowed" }}>
-              Send to {players.length} player{players.length!==1?"s":""}
+              Copy {players.length} address{players.length!==1?"es":""} and open draft
             </button>
           </div>
         </div>
@@ -577,7 +547,7 @@ function SimilarPlayers({ player, allPlayers, navigate }) {
   if(!similar.length) return null;
   return (
     <div style={{ padding:"14px 18px",borderBottom:"1px solid #F0EEE8" }}>
-      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",
+      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",
         textTransform:"uppercase",letterSpacing:".08em",marginBottom:8 }}>Similar players</div>
       {similar.map(p=>{
         const tc=TIER_COLOR(p.skill_tier_reported);
@@ -587,7 +557,7 @@ function SimilarPlayers({ player, allPlayers, navigate }) {
             padding:"6px 0",borderBottom:"1px solid #F9F8F4",cursor:"pointer" }}>
             <div style={{ width:24,height:24,borderRadius:"50%",background:"#1a1a2e",color:"#D4A017",
               display:"flex",alignItems:"center",justifyContent:"center",
-              fontFamily:"'DM Mono',monospace",fontSize:8,fontWeight:500,flexShrink:0 }}>
+              fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:500,flexShrink:0 }}>
               {p.first_name[0]}{p.last_name[0]}
             </div>
             <div style={{ flex:1,minWidth:0 }}>
@@ -638,6 +608,7 @@ function RenewalInviteModal({ targets, settings, onClose, onSent }) {
   const [subject,setSubject]=useState(settings?.subject||"");
   const [body,setBody]=useState(settings?.body||"");
   const [sending,setSending]=useState(false);
+  const [armed,setArmed]=useState(false);
   const [result,setResult]=useState(null);
   const [error,setError]=useState("");
   const sample=targets[0];
@@ -652,18 +623,18 @@ function RenewalInviteModal({ targets, settings, onClose, onSent }) {
     }catch(e){ setError("Network error — nothing was confirmed sent. Check the Renewal funnel before retrying."); }
     setSending(false);
   };
-  const lbl={ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",textTransform:"uppercase",letterSpacing:".08em",marginBottom:4,display:"block" };
+  const lbl={ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".08em",marginBottom:4,display:"block" };
   const inp={ fontFamily:"'DM Mono',monospace",fontSize:12,width:"100%",background:"#F6F5F0",border:"1px solid #E8E6DF",borderRadius:6,padding:"8px 10px",color:"#333",outline:"none",boxSizing:"border-box" };
   return (
     <div role="dialog" aria-modal="true" aria-label="Send renewal invites" style={{ position:"fixed",inset:0,background:"rgba(20,20,40,.45)",zIndex:100000,display:"flex",alignItems:"center",justifyContent:"center" }} onClick={onClose}>
       <div onClick={e=>e.stopPropagation()} style={{ background:"#fff",borderRadius:14,width:620,maxWidth:"94vw",maxHeight:"90vh",overflowY:"auto",padding:22,boxShadow:"0 20px 60px rgba(0,0,0,.25)" }}>
         <div style={{ fontFamily:"'Fraunces',serif",fontSize:20,fontWeight:700,color:"#1a1a2e" }}>Invite {targets.length} returning player{targets.length!==1?"s":""} to register</div>
-        <p style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#888",margin:"4px 0 14px" }}>Each player gets a personal link. Their name, email and phone are pre-filled on the registration form.</p>
+        <p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270",margin:"4px 0 14px" }}>Each player gets a personal link. Their name, email and phone are pre-filled on the registration form.</p>
         {result?(
           <div>
             <div style={{ background:"#E6F4EA",border:"1px solid #BBF7D0",borderRadius:8,padding:"10px 14px",fontFamily:"'DM Mono',monospace",fontSize:12,color:"#166534" }}>✓ Sent {result.sent} invite{result.sent!==1?"s":""}.</div>
-            {result.skipped?.length>0&&<div style={{ marginTop:10,fontFamily:"'DM Mono',monospace",fontSize:11,color:"#92400E" }}>Skipped {result.skipped.length}: {result.skipped.slice(0,6).map(x=>`${x.name} (${x.reason})`).join(", ")}{result.skipped.length>6?"…":""}</div>}
-            {result.failed?.length>0&&<div style={{ marginTop:10,fontFamily:"'DM Mono',monospace",fontSize:11,color:"#991B1B" }}>Mail failed for {result.failed.length}: {result.failed.slice(0,6).map(x=>x.name).join(", ")}. Check your site's email setup (SMTP plugin) before retrying.</div>}
+            {result.skipped?.length>0&&<div style={{ marginTop:10,fontFamily:"'DM Mono',monospace",fontSize:12,color:"#92400E" }}>Skipped {result.skipped.length}: {result.skipped.slice(0,6).map(x=>`${x.name} (${x.reason})`).join(", ")}{result.skipped.length>6?"…":""}</div>}
+            {result.failed?.length>0&&<div style={{ marginTop:10,fontFamily:"'DM Mono',monospace",fontSize:12,color:"#991B1B" }}>Mail failed for {result.failed.length}: {result.failed.slice(0,6).map(x=>x.name).join(", ")}. Check your site's email setup (SMTP plugin) before retrying.</div>}
             <div style={{ textAlign:"right",marginTop:16 }}><button onClick={onClose} style={{ ...pageBtn,background:"#1a1a2e",color:"#D4A017" }}>Done</button></div>
           </div>
         ):(
@@ -674,14 +645,14 @@ function RenewalInviteModal({ targets, settings, onClose, onSent }) {
             <input id="rn-subj" value={subject} onChange={e=>setSubject(e.target.value)} style={{ ...inp,marginBottom:12 }}/>
             <label style={lbl} htmlFor="rn-body">Message — keep {"{link}"}; {"{first_name}"} and {"{season}"} are filled in per player</label>
             <textarea id="rn-body" value={body} onChange={e=>setBody(e.target.value)} rows={9} style={{ ...inp,resize:"vertical",marginBottom:12 }}/>
-            <div style={{ background:"#FAFAF8",border:"1px dashed #E8E6DF",borderRadius:8,padding:"10px 12px",fontFamily:"'DM Mono',monospace",fontSize:11,color:"#555",whiteSpace:"pre-wrap" }}>
-              <div style={{ color:"#aaa",fontSize:9,textTransform:"uppercase",marginBottom:4 }}>Preview for {sample?`${sample.first_name} ${sample.last_name}`:"—"}</div>
+            <div style={{ background:"#FAFAF8",border:"1px dashed #E8E6DF",borderRadius:8,padding:"10px 12px",fontFamily:"'DM Mono',monospace",fontSize:12,color:"#555",whiteSpace:"pre-wrap" }}>
+              <div style={{ color:"#5B6270",fontSize:11,textTransform:"uppercase",marginBottom:4 }}>Preview for {sample?`${sample.first_name} ${sample.last_name}`:"—"}</div>
               <strong>{fill(subject)}</strong>{"\n\n"}{fill(body)}
             </div>
-            {error&&<div role="alert" style={{ marginTop:10,background:"#FEE2E2",border:"1px solid #FCA5A5",borderRadius:8,padding:"8px 12px",fontFamily:"'DM Mono',monospace",fontSize:11,color:"#991B1B" }}>{error}</div>}
-            <div style={{ display:"flex",justifyContent:"flex-end",gap:8,marginTop:16 }}>
+            {error&&<div role="alert" style={{ marginTop:10,background:"#FEE2E2",border:"1px solid #FCA5A5",borderRadius:8,padding:"8px 12px",fontFamily:"'DM Mono',monospace",fontSize:12,color:"#991B1B" }}>{error}</div>}
+            {armed&&<div role="alert" style={{ marginTop:12,background:"#FEF2F2",border:"1px solid #FCA5A5",borderRadius:8,padding:"8px 12px",fontFamily:"'DM Mono',monospace",fontSize:12,color:"#991B1B" }}>This sends a real email to {targets.length} player{targets.length!==1?"s":""} and cannot be undone. Check the preview above, then confirm.</div>}            <div style={{ display:"flex",justifyContent:"flex-end",gap:8,marginTop:16 }}>
               <button onClick={onClose} style={pageBtn}>Cancel</button>
-              <button onClick={send} disabled={sending||!targets.length} style={{ ...pageBtn,background:"#1a1a2e",color:"#D4A017",opacity:sending?0.6:1 }}>{sending?"Sending…":`Send ${targets.length} invite${targets.length!==1?"s":""}`}</button>
+              <button onClick={armed?send:()=>setArmed(true)} disabled={sending||!targets.length} style={{ ...pageBtn,background:armed?"#991B1B":"#1a1a2e",color:armed?"#fff":"#D4A017",opacity:sending?0.6:1 }}>{sending?"Sending...":armed?`Yes, email ${targets.length} player${targets.length!==1?"s":""} now`:`Review and send ${targets.length}`}</button>
             </div>
           </>
         )}
@@ -695,11 +666,11 @@ function RenewalFunnel({ counts, total, active, onPick, onInvite, inviteTargets 
   return (
     <div style={{ background:"#fff",border:"1px solid #E8E6DF",borderRadius:12,padding:"14px 16px",marginBottom:14 }}>
       <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,gap:10,flexWrap:"wrap" }}>
-        <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",textTransform:"uppercase",letterSpacing:".08em" }}>
+        <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".08em" }}>
           Renewal funnel {CURRENT_YEAR} · {total} returning players
         </div>
         <button onClick={onInvite} disabled={!inviteTargets}
-          style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#1a1a2e",color:"#D4A017",border:"none",padding:"7px 14px",borderRadius:8,cursor:inviteTargets?"pointer":"default",opacity:inviteTargets?1:0.45 }}>
+          style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#1a1a2e",color:"#D4A017",border:"none",padding:"7px 14px",borderRadius:8,cursor:inviteTargets?"pointer":"default",opacity:inviteTargets?1:0.45 }}>
           ✉ Invite {inviteTargets||0} to register
         </button>
       </div>
@@ -712,7 +683,7 @@ function RenewalFunnel({ counts, total, active, onPick, onInvite, inviteTargets 
             style={{ display:"flex",alignItems:"center",gap:8,background:active===st.k?"#1a1a2e":"#fff",border:`1px solid ${active===st.k?"#1a1a2e":"#E8E6DF"}`,borderRadius:99,padding:"5px 14px",cursor:"pointer" }}>
             <span style={{ width:8,height:8,borderRadius:"50%",background:st.color }}/>
             <span style={{ fontFamily:"'Fraunces',serif",fontSize:16,fontWeight:700,color:active===st.k?"#D4A017":st.color,lineHeight:1 }}>{counts[st.k]||0}</span>
-            <span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:active===st.k?"#D4A017":"#888",textTransform:"uppercase",letterSpacing:".06em" }}>{st.label}</span>
+            <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:active===st.k?"#D4A017":"#888",textTransform:"uppercase",letterSpacing:".06em" }}>{st.label}</span><span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:active===st.k?"#D4A017":"#5B6270" }}>{total>0?Math.round(((counts[st.k]||0)/total)*100):0}%</span>
           </button>
         ))}
       </div>
@@ -728,9 +699,9 @@ function AttentionQueue({ items, activeKey, onAction, onClear, open, setOpen }) 
       <button onClick={()=>setOpen(o=>!o)} aria-expanded={open}
         style={{ width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",background:"transparent",border:"none",padding:"12px 16px",cursor:"pointer" }}>
         <span style={{ fontFamily:"'Fraunces',serif",fontSize:15,fontWeight:700,color:"#1a1a2e" }}>
-          Needs attention {items.length>0&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#FEE2E2",color:"#991B1B",padding:"1px 9px",borderRadius:99,marginLeft:6 }}>{items.length}</span>}
+          Needs attention {items.length>0&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#FEE2E2",color:"#991B1B",padding:"1px 9px",borderRadius:99,marginLeft:6 }}>{items.length}</span>}
         </span>
-        <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#aaa" }}>{open?"Hide ▲":"Show ▼"}</span>
+        <span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270" }}>{open?"Hide ▲":"Show ▼"}</span>
       </button>
       {open&&(
         <div style={{ padding:"0 16px 14px",display:"flex",flexDirection:"column",gap:6 }}>
@@ -742,8 +713,8 @@ function AttentionQueue({ items, activeKey, onAction, onClear, open, setOpen }) 
                 <span style={{ width:8,height:8,borderRadius:"50%",background:c.dot,flexShrink:0 }}/>
                 <span style={{ flex:1,fontFamily:"'DM Mono',monospace",fontSize:12,color:c.fg }}><strong>{it.count}</strong> {it.text}</span>
                 {on
-                  ? <button onClick={onClear} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#fff",border:`1px solid ${c.fg}`,color:c.fg,padding:"4px 10px",borderRadius:6,cursor:"pointer" }}>Clear ✕</button>
-                  : <button onClick={()=>onAction(it)} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#fff",border:`1px solid ${c.bd}`,color:c.fg,padding:"4px 10px",borderRadius:6,cursor:"pointer" }}>{it.cta||"Show"} →</button>}
+                  ? <button onClick={onClear} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:`1px solid ${c.fg}`,color:c.fg,padding:"4px 10px",borderRadius:6,cursor:"pointer" }}>Clear ✕</button>
+                  : <button onClick={()=>onAction(it)} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:`1px solid ${c.bd}`,color:c.fg,padding:"4px 10px",borderRadius:6,cursor:"pointer" }}>{it.cta||"Show"} →</button>}
               </div>
             );
           })}
@@ -777,26 +748,26 @@ function BalanceMeter({ player, tier, allPlayers }) {
   const mono={ fontFamily:"'DM Mono',monospace" };
   return (
     <div style={{ background:"#FAFAF8",border:"1px solid #E8E6DF",borderRadius:10,padding:"10px 12px",marginBottom:12 }}>
-      <div style={{ ...mono,fontSize:9,color:"#bbb",textTransform:"uppercase",marginBottom:6 }}>Division balance · {DIVISION_LABEL[div]||div}</div>
+      <div style={{ ...mono,fontSize:11,color:"#5B6270",textTransform:"uppercase",marginBottom:6 }}>Division balance · {DIVISION_LABEL[div]||div}</div>
       <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:8 }}>
         <div style={{ flex:1,height:6,background:"#E8E6DF",borderRadius:99,overflow:"hidden" }}>
           <div style={{ width:`${Math.min(100,(count/cap)*100)}%`,height:"100%",background:count>cap?"#DC2626":count/cap>0.85?"#D97706":"#166534" }}/>
         </div>
-        <span style={{ ...mono,fontSize:11,color:count>cap?"#991B1B":"#555" }}>{count}/{cap}</span>
+        <span style={{ ...mono,fontSize:12,color:count>cap?"#991B1B":"#555" }}>{count}/{cap}</span>
       </div>
       <div style={{ display:"flex",gap:14,flexWrap:"wrap",marginBottom:8 }}>
         <div>
-          <div style={{ ...mono,fontSize:9,color:"#bbb" }}>AVG SCORE</div>
+          <div style={{ ...mono,fontSize:11,color:"#5B6270" }}>AVG SCORE</div>
           <div style={{ ...mono,fontSize:12,color:"#1a1a2e" }}>{before.toFixed(1)} → <strong>{after.toFixed(1)}</strong>
             {Math.abs(delta)>=0.05&&<span style={{ color:delta>0?"#166534":"#991B1B",marginLeft:4 }}>{delta>0?"▲":"▼"}{Math.abs(delta).toFixed(1)}</span>}
           </div>
         </div>
         <div>
-          <div style={{ ...mono,fontSize:9,color:"#bbb" }}>RANK IN DIVISION</div>
+          <div style={{ ...mono,fontSize:11,color:"#5B6270" }}>RANK IN DIVISION</div>
           <div style={{ ...mono,fontSize:12,color:"#1a1a2e" }}>#{rank} of {count}</div>
         </div>
         <div>
-          <div style={{ ...mono,fontSize:9,color:"#bbb" }}>GOALIES</div>
+          <div style={{ ...mono,fontSize:11,color:"#5B6270" }}>GOALIES</div>
           <div style={{ ...mono,fontSize:12,color:goalies===0?"#991B1B":"#1a1a2e" }}>{goalies}{goalies===0&&" — none yet"}</div>
         </div>
       </div>
@@ -804,11 +775,11 @@ function BalanceMeter({ player, tier, allPlayers }) {
         {dist.map(d=>(
           <div key={d.L} style={{ flex:1,textAlign:"center" }}>
             <div style={{ height:Math.max(2,(d.n/maxN)*22),background:(tier||savedTier||"")[0]===d.L?"#1a1a2e":"#CBD5E1",borderRadius:3,marginBottom:2 }}/>
-            <div style={{ ...mono,fontSize:9,color:"#888" }}>{d.L}{d.n}</div>
+            <div style={{ ...mono,fontSize:11,color:"#5B6270" }}>{d.L}{d.n}</div>
           </div>
         ))}
       </div>
-      {mates.length===0&&<div style={{ ...mono,fontSize:10,color:"#aaa",marginTop:6 }}>Only registrant in this division so far.</div>}
+      {mates.length===0&&<div style={{ ...mono,fontSize:11,color:"#5B6270",marginTop:6 }}>Only registrant in this division so far.</div>}
     </div>
   );
 }
@@ -853,12 +824,12 @@ function RemovePlayerModal({ player, onClose, onDone }) {
       <div style={{ background:"#fff",borderRadius:14,maxWidth:520,width:"100%",boxShadow:"0 24px 60px rgba(0,0,0,.22)",overflow:"hidden" }}>
         <div style={{ padding:"18px 22px 14px",borderBottom:"1px solid #F0EEE8",display:"flex",justifyContent:"space-between" }}>
           <h2 style={{ fontFamily:"'Fraunces',serif",fontSize:17,fontWeight:700,color:"#991B1B",margin:0 }}>Remove {player.first_name} {player.last_name} from 2027?</h2>
-          <button onClick={onClose} aria-label="Close" style={{ background:"none",border:"none",fontSize:14,color:"#aaa",cursor:"pointer" }}>✕</button>
+          <button onClick={onClose} aria-label="Close" style={{ background:"none",border:"none",fontSize:14,color:"#5B6270",cursor:"pointer" }}>✕</button>
         </div>
         <div style={{ padding:"16px 22px",maxHeight:"60vh",overflowY:"auto" }}>
           {loadErr?<p style={{ ...row,color:"#991B1B" }}>{loadErr}</p>
            :!impact?<p style={row}>Checking what this would touch…</p>:(<>
-            <p style={{ ...row,color:"#888" }}>{impact.email}{impact.division?` · ${impact.division}`:""}</p>
+            <p style={{ ...row,color:"#5B6270" }}>{impact.email}{impact.division?` · ${impact.division}`:""}</p>
             {(impact.blockers||[]).map((b,i)=><p key={i} style={{ ...row,background:"#FEF2F2",border:"1px solid #FCA5A5",color:"#991B1B",padding:"8px 10px",borderRadius:8 }}>⛔ {b}</p>)}
             {!impact.can_remove&&!(impact.blockers||[]).length&&<p style={{ ...row,color:"#92400E" }}>This player has no 2027 registration, so there is nothing to remove.</p>}
             {impact.can_remove&&(<>
@@ -909,17 +880,17 @@ function RemovedModal({ onClose, onRestored }) {
       <div style={{ background:"#fff",borderRadius:14,maxWidth:520,width:"100%",boxShadow:"0 24px 60px rgba(0,0,0,.22)",overflow:"hidden" }}>
         <div style={{ padding:"18px 22px 14px",borderBottom:"1px solid #F0EEE8",display:"flex",justifyContent:"space-between" }}>
           <h2 style={{ fontFamily:"'Fraunces',serif",fontSize:17,fontWeight:700,color:"#1a1a2e",margin:0 }}>Recently removed</h2>
-          <button onClick={onClose} aria-label="Close" style={{ background:"none",border:"none",fontSize:14,color:"#aaa",cursor:"pointer" }}>✕</button>
+          <button onClick={onClose} aria-label="Close" style={{ background:"none",border:"none",fontSize:14,color:"#5B6270",cursor:"pointer" }}>✕</button>
         </div>
         <div style={{ padding:"12px 22px",maxHeight:"60vh",overflowY:"auto" }}>
-          {rows===null?<p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#888" }}>Loading…</p>
-           :rows.length===0?<p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#888" }}>Nothing has been removed.</p>
+          {rows===null?<p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270" }}>Loading…</p>
+           :rows.length===0?<p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270" }}>Nothing has been removed.</p>
            :rows.map(x=>(
             <div key={x.log_id} style={{ display:"flex",alignItems:"center",gap:10,padding:"9px 0",borderBottom:"1px solid #F3F2ED" }}>
               <div style={{ flex:1,fontFamily:"'DM Mono',monospace",fontSize:12,color:"#333" }}>
-                <b>{x.name}</b><div style={{ fontSize:10,color:"#999" }}>removed by {x.removed_by||"admin"} · {x.removed_at}</div>
+                <b>{x.name}</b><div style={{ fontSize:11,color:"#5B6270" }}>removed by {x.removed_by||"admin"} · {x.removed_at}</div>
               </div>
-              <button onClick={()=>restore(x.log_id)} disabled={busy===x.log_id} style={{ ...MODAL_BTN,padding:"5px 12px",fontSize:11,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e" }}>{busy===x.log_id?"Restoring…":"↩ Restore"}</button>
+              <button onClick={()=>restore(x.log_id)} disabled={busy===x.log_id} style={{ ...MODAL_BTN,padding:"5px 12px",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e" }}>{busy===x.log_id?"Restoring…":"↩ Restore"}</button>
             </div>))}
           {err&&<p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#991B1B" }}>{err}</p>}
         </div>
@@ -952,7 +923,7 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove }) {
         padding:"14px 18px",borderBottom:"1px solid #F0EEE8",flexShrink:0 }}>
         <div style={{ width:32,height:32,borderRadius:"50%",background:"#1a1a2e",color:"#D4A017",
           display:"flex",alignItems:"center",justifyContent:"center",
-          fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:500,flexShrink:0 }}>{initials}</div>
+          fontFamily:"'DM Mono',monospace",fontSize:12,fontWeight:500,flexShrink:0 }}>{initials}</div>
         <div style={{ flex:1,minWidth:0 }}>
           <div style={{ display:"flex",alignItems:"center",gap:6,flexWrap:"wrap" }}>
             <span style={{ fontFamily:"'Fraunces',serif",fontSize:15,fontWeight:700,color:"#1a1a2e" }}>
@@ -965,34 +936,34 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove }) {
               {score.toFixed(1)}
             </span>
           </div>
-          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",marginTop:2,display:"flex",alignItems:"center",gap:4 }}>
+          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",marginTop:2,display:"flex",alignItems:"center",gap:4 }}>
             {player.email}
             <CopyBtn value={player.email} label="email" />
             {player.phone&&<><span>·</span><span>{player.phone}</span><CopyBtn value={player.phone} label="phone" /></>}
           </div>
         </div>
-        {isDirty&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#92400E",
+        {isDirty&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#92400E",
           background:"#FEF3C7",border:"1px solid #FDE68A",padding:"2px 8px",borderRadius:99 }}>● Unsaved</span>}
-        <button style={{ background:"none",border:"none",fontSize:14,color:"#aaa",cursor:"pointer" }} onClick={handleClose}>✕</button>
+        <button style={{ background:"none",border:"none",fontSize:14,color:"#5B6270",cursor:"pointer" }} onClick={handleClose}>✕</button>
       </div>
 
-      {player.sandbagging_flag&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,
+      {player.sandbagging_flag&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:12,
         background:"#FFFBEB",borderBottom:"1px solid #FDE68A",color:"#92400E",padding:"7px 18px",fontWeight:500 }}>
         ⚠ Sandbagging review — tier vs division mismatch.</div>}
-      {missingFields.length>0&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,
+      {missingFields.length>0&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:12,
         background:"#FFF7ED",borderBottom:"1px solid #FED7AA",color:"#C2410C",padding:"7px 18px" }}>
         ⚠ Incomplete: {missingFields.join(", ")}</div>}
 
       <div style={{ flex:1,overflowY:"auto",minHeight:0 }}>
         {/* Score */}
         <div style={{ padding:"14px 18px",borderBottom:"1px solid #F0EEE8" }}>
-          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",
+          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",
             textTransform:"uppercase",letterSpacing:".08em",marginBottom:8 }}>Draft score</div>
           <div style={{ display:"flex",alignItems:"baseline",gap:10 }}>
             <span style={{ fontFamily:"'Fraunces',serif",fontSize:36,fontWeight:700,color:"#1a1a2e",lineHeight:1 }}>
               {score.toFixed(1)}
             </span>
-            <span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa" }}>
+            <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270" }}>
               {player.skill_tier_reported} ({computeScore(player.skill_tier_reported,0,0)})
               {" + "}{Math.round(Math.min(player.years_experience||0,60)/5*10)/10} yrs
               {(player.committee_score_adjustment||0)!==0&&` + ${player.committee_score_adjustment} adj`}
@@ -1002,12 +973,12 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove }) {
 
         {/* Player info */}
         <div style={{ padding:"14px 18px",borderBottom:"1px solid #F0EEE8" }}>
-          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",
+          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",
             textTransform:"uppercase",letterSpacing:".08em",marginBottom:8 }}>Player info</div>
           <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:10 }}>
             {[player.age&&["Age",player.age],player.jersey_size&&["Jersey",player.jersey_size],player.player_type&&["Type",player.player_type],player.years_experience&&["Experience",`${player.years_experience} yrs`]].filter(Boolean).map(([k,v])=>(
               <div key={k}>
-                <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#bbb",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>{k}</div>
+                <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>{k}</div>
                 <div style={{ fontFamily:"'Fraunces',serif",fontSize:14,color:"#1a1a2e",fontWeight:600 }}>{v}</div>
               </div>
             ))}
@@ -1016,23 +987,23 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove }) {
 
         {/* Hockey */}
         <div style={{ padding:"14px 18px",borderBottom:"1px solid #F0EEE8" }}>
-          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",
+          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",
             textTransform:"uppercase",letterSpacing:".08em",marginBottom:8 }}>Hockey</div>
           <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:10 }}>
             {player.skill_tier_reported&&<div>
-              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#bbb",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>Self-reported tier</div>
+              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>Self-reported tier</div>
               <Pill {...TIER_COLOR(player.skill_tier_reported)}>{player.skill_tier_reported}</Pill>
             </div>}
             {player.position&&<div>
-              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#bbb",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>Position</div>
+              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>Position</div>
               <Pill {...POSITION_COLOR[player.position]}>{POSITION_LABEL[player.position]}</Pill>
             </div>}
             {player.division_requested&&<div>
-              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#bbb",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>Division</div>
-              <Pill {...(DIVISION_COLOR[player.division_requested]||{})}>{DIVISION_LABEL[player.division_requested]||player.division_requested}</Pill>
+              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>Division</div>
+              <Pill {...divColor(player.division_requested)}>{DIVISION_LABEL[player.division_requested]||player.division_requested}</Pill>
             </div>}
             {player.payment_status&&<div>
-              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#bbb",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>Payment</div>
+              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>Payment</div>
               <Pill {...(PAYMENT_COLOR[player.payment_status]||{})}>{player.payment_status}</Pill>
             </div>}
           </div>
@@ -1040,24 +1011,24 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove }) {
 
         {/* Committee overrides */}
         <div style={{ padding:"14px 18px",borderBottom:"1px solid #F0EEE8" }}>
-          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",
+          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",
             textTransform:"uppercase",letterSpacing:".08em",marginBottom:8 }}>
             Committee overrides
             <FieldHelp text="Tier override replaces the player's self-reported tier for draft scoring. A1=highest skill, R3=lowest. Use when history data contradicts the self-reported tier." />
           </div>
           <div style={{ marginBottom:12 }}>
-            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#bbb",textTransform:"uppercase",marginBottom:4 }}>Skill tier override</div>
+            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",marginBottom:4 }}>Skill tier override</div>
             <TierScale value={tier} onChange={handleTierChange} />
-            {undoTier&&<button onClick={handleUndoTier} style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#FEF3C7",border:"1px solid #FDE68A",color:"#92400E",padding:"3px 10px",borderRadius:6,cursor:"pointer",marginTop:6 }}>↩ Undo tier change</button>}
+            {undoTier&&<button onClick={handleUndoTier} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#FEF3C7",border:"1px solid #FDE68A",color:"#92400E",padding:"3px 10px",borderRadius:6,cursor:"pointer",marginTop:6 }}>↩ Undo tier change</button>}
           </div>
           <BalanceMeter player={player} tier={tier} allPlayers={allPlayers}/>
           <div style={{ marginBottom:12 }}>
-            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#bbb",textTransform:"uppercase",marginBottom:4 }}>Workflow status</div>
+            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",marginBottom:4 }}>Workflow status</div>
             <StatusStepper value={status} onChange={markDirty(setStatus)} />
           </div>
           <div>
             <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4 }}>
-              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#bbb",textTransform:"uppercase" }}>
+              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase" }}>
                 Committee notes {player.notes&&"📝"}
               </div>
             </div>
@@ -1072,18 +1043,18 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove }) {
         {/* #12 Communication log */}
         <div style={{ padding:"14px 18px",borderBottom:"1px solid #F0EEE8" }}>
           <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8 }}>
-            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",
+            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",
               textTransform:"uppercase",letterSpacing:".08em" }}>Communications</div>
-            <span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,
+            <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,
               background:player.comms?.length?"#E6F4EA":"#F6F5F0",
-              color:player.comms?.length?"#1E6B3A":"#aaa",
+              color:player.comms?.length?"#1E6B3A":"#5B6270",
               padding:"1px 8px",borderRadius:99 }}>{player.comms?.length||0}</span>
           </div>
           {player.comms?.length>0 ? player.comms.map((c,i)=>(
-            <div key={i} style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#555",
+            <div key={i} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#555",
               padding:"4px 0",borderBottom:"1px solid #F9F8F4" }}>📧 {c}</div>
           )):(
-            <p style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#ccc",margin:0 }}>No emails sent to this player yet</p>
+            <p style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",margin:0 }}>No emails sent to this player yet</p>
           )}
         </div>
 
@@ -1092,18 +1063,18 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove }) {
 
         {/* Audit trail */}
         <div style={{ padding:"14px 18px" }}>
-          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",
+          <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",
             textTransform:"uppercase",letterSpacing:".08em",marginBottom:8 }}>Change history</div>
           {player.skill_tier_assigned?(
             <div style={{ display:"flex",alignItems:"flex-start",gap:8 }}>
               <span style={{ width:6,height:6,borderRadius:"50%",background:"#9333EA",flexShrink:0,marginTop:4 }}/>
-              <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#555" }}>
+              <span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#555" }}>
                 Tier overridden to <strong>{player.skill_tier_assigned}</strong> (was {player.skill_tier_reported})
                 {player.notes&&` — "${player.notes}"`}
               </span>
             </div>
           ):(
-            <p style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#bbb",margin:0 }}>
+            <p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270",margin:0 }}>
               No overrides yet — self-reported {player.skill_tier_reported}
             </p>
           )}
@@ -1114,10 +1085,10 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove }) {
       <div style={{ display:"flex",gap:10,padding:"14px 18px",borderTop:"1px solid #F0EEE8",background:"#fff",flexShrink:0 }}>
         {onRemove&&player.registered_this_season!==false&&(
           <button onClick={()=>onRemove(player)} title="Remove this player from 2027 (admin)"
-            style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#991B1B",background:"#fff",border:"1px solid #FCA5A5",padding:"8px 12px",borderRadius:8,cursor:"pointer" }}>🗑 Remove</button>
+            style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#991B1B",background:"#fff",border:"1px solid #FCA5A5",padding:"8px 12px",borderRadius:8,cursor:"pointer" }}>🗑 Remove</button>
         )}
         <a href={`/wp-admin/admin.php?page=grsh-tm-history&search=${encodeURIComponent(player.email||"")}`}
-          style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#1a1a2e",
+          style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#1a1a2e",
             textDecoration:"none",border:"1px solid #E8E6DF",padding:"8px 12px",
             borderRadius:8,display:"flex",alignItems:"center",gap:4 }}>📋 History</a>
         <button style={{ flex:1,fontFamily:"'DM Mono',monospace",fontSize:12,background:"#F6F5F0",
@@ -1133,7 +1104,29 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove }) {
 }
 
 // ─── Main Players component ───────────────────────────────────────────────────
-export default function Players() {
+// One place to see how the 13 GRSH screens group together (WordPress only allows a flat submenu).
+const NAV_GROUPS=[
+  {label:"Registration",items:[["grsh-tm-players","Players"],["grsh-tm-invite-captain","Invite Captain"],["grsh-tm-history-import","Import History"]]},
+  {label:"Teams",items:[["grsh-tm-rosters","Rosters"],["grsh-tm-full-teams","Full Team Rosters"],["grsh-captain-sync","Captain Sync"]]},
+  {label:"Draft day",items:[["grsh-tm-draft","Draft"],["grsh-tm-alternates","Alternates"],["grsh-score-sheets","Print Score Sheets"]]},
+  {label:"Insights",items:[["grsh-tm-dashboard","Dashboard"],["grsh-tm-reports","Reports"],["grsh-tm-history","History"]]},
+  {label:"Setup",items:[["grsh-tm-settings","Settings"]]},
+];
+function SectionNav({ current }) {
+  return (
+    <nav aria-label="GRSH sections" style={{ display:"flex",flexWrap:"wrap",gap:"6px 18px",marginBottom:10,paddingBottom:8,borderBottom:"1px solid #E8E6DF" }}>
+      {NAV_GROUPS.map(g=>(
+        <div key={g.label} style={{ display:"flex",alignItems:"center",gap:4,flexWrap:"wrap" }}>
+          <span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270",textTransform:"uppercase",letterSpacing:".08em",marginRight:2 }}>{g.label}</span>
+          {g.items.map(([slug,label])=>(
+            <a key={slug} href={`/wp-admin/admin.php?page=${slug}`} aria-current={slug===current?"page":undefined}
+              style={{ fontFamily:"'DM Mono',monospace",fontSize:12,textDecoration:"none",padding:"3px 10px",borderRadius:99,color:slug===current?"#D4A017":"#1a1a2e",background:slug===current?"#1a1a2e":"transparent",border:`1px solid ${slug===current?"#1a1a2e":"#E8E6DF"}` }}>{label}</a>
+          ))}
+        </div>
+      ))}
+    </nav>
+  );
+}export default function Players() {
   const [players,    setPlayers]    = useState([]);
   const [loading,    setLoading]    = useState(true);
   const [search,     setSearch]     = useState("");
@@ -1168,7 +1161,9 @@ export default function Players() {
     ["player","division","position","tier","score","age","type","payment","status"]
   );
   const [showColMenu,   setShowColMenu]   = useState(false);
-  const [savedViews,    setSavedViews]    = useState(DEFAULT_VIEWS); // #2
+  const [savedViews,setSavedViews]=useState(()=>{
+    try{ const raw=JSON.parse(localStorage.getItem(VIEWS_KEY)||"[]"); return [...DEFAULT_VIEWS,...(Array.isArray(raw)?raw.filter(v=>v&&v.name&&v.filters):[])]; }catch{ return DEFAULT_VIEWS; }
+  });
   const [showSaveView,  setShowSaveView]  = useState(false);
   const [newViewName,   setNewViewName]   = useState("");
   const [activeView,    setActiveView]    = useState(null);
@@ -1186,12 +1181,30 @@ export default function Players() {
   const [isOffline,     setIsOffline]     = useState(!navigator.onLine); // WOW 10
   const [offlineChanges,setOfflineChanges]= useState(0);
   const [liveCount,     setLiveCount]     = useState(null);   // WOW 2 live feed
-  const searchRef = useRef();
+  const [loadError,setLoadError]=useState("");
+  const [lastLoaded,setLastLoaded]=useState(null);
+  const [refreshing,setRefreshing]=useState(false);
+  const [showMore,setShowMore]=useState(false);
+  const [overviewOpen,setOverviewOpen]=useState(()=>{ try{ return localStorage.getItem("grsh_players_overview")!=="0"; }catch{ return true; } });
+  const [shortcutsOn,setShortcutsOn]=useState(()=>{ try{ return localStorage.getItem("grsh_players_shortcuts")!=="0"; }catch{ return true; } });
+  const urlReady=useRef(false);  const searchRef = useRef();
 
   const showToast = (msg,dur=3000)=>{ setToast(msg); setTimeout(()=>setToast(null),dur); };
   const snapshot  = () => JSON.parse(JSON.stringify(players));
-  const pushUndo  = (snap)=>setUndoStack(s=>[snap,...s].slice(0,5));
-  const handleUndo= ()=>{ if(!undoStack.length)return; setPlayers(undoStack[0]); setUndoStack(s=>s.slice(1)); showToast("↩ Undo applied"); };
+  // Saves one change to the server. Returns true when saved. Demo mode (outside WordPress) always "succeeds".
+  const patchPlayer=async(id,body)=>{
+    if(!IS_LIVE) return true;
+    try{ const res=await fetch(`${API}/players/${id}`,{method:"PATCH",headers:{"X-WP-Nonce":NONCE,"Content-Type":"application/json"},body:JSON.stringify(body)}); return res.ok; }
+    catch{ return false; }
+  };
+  const pushUndo=(snap,revert)=>setUndoStack(s=>[{snap,revert},...s].slice(0,5));
+  const handleUndo=()=>{
+    if(!undoStack.length) return;
+    const e=undoStack[0];
+    setPlayers(e.snap||e); setUndoStack(s=>s.slice(1));
+    if(e.revert){ Promise.resolve(e.revert()).then(ok=>showToast(ok===false?"Undone here, but the server could not be updated. Reload and check.":"↩ Undo applied",6000)); }
+    else showToast("↩ Undo applied");
+  };
 
   // WOW 10: offline detection
   useEffect(()=>{
@@ -1244,12 +1257,24 @@ export default function Players() {
     setLoading(true);
     fetch(`${API}/players`,{headers:{"X-WP-Nonce":NONCE}})
       .then(r=>r.ok?r.json():null)
-      .then(d=>{ setPlayers(Array.isArray(d)?d:(Array.isArray(d?.players)?d.players:MOCK_PLAYERS)); if(Array.isArray(d?.dismissed_duplicates)) setDismissedDupes(d.dismissed_duplicates); setLoading(false); })
-      .catch(()=>{ setPlayers(MOCK_PLAYERS); setLoading(false); });
+      .then(d=>{
+        const list=Array.isArray(d)?d:(Array.isArray(d?.players)?d.players:null);
+        if(list){ setPlayers(list); setLoadError(""); setLastLoaded(new Date()); }
+        else if(IS_LIVE){ setPlayers([]); setLoadError("Could not load players from the server, so this list is empty. It is not your real data. Try again, and check your login if it keeps failing."); }
+        else setPlayers(MOCK_PLAYERS);
+        if(Array.isArray(d?.dismissed_duplicates)) setDismissedDupes(d.dismissed_duplicates);
+        setLoading(false);
+      })
+      .catch(()=>{
+        if(IS_LIVE){ setPlayers([]); setLoadError("Network error while loading players, so this list is empty. It is not your real data. Try again."); }
+        else setPlayers(MOCK_PLAYERS);
+        setLoading(false);
+      });
   },[]);
 
   const reloadPlayers=()=>fetch(`${API}/players`,{headers:{"X-WP-Nonce":NONCE}}).then(r=>r.ok?r.json():null)
-    .then(d=>{ const list=Array.isArray(d)?d:(Array.isArray(d?.players)?d.players:null); if(list) setPlayers(list); }).catch(()=>{});
+    .then(d=>{ const list=Array.isArray(d)?d:(Array.isArray(d?.players)?d.players:null); if(list){ setPlayers(list); setLoadError(""); setLastLoaded(new Date()); } }).catch(()=>{});
+  const refreshNow=async()=>{ setRefreshing(true); await reloadPlayers(); loadInvites(); setRefreshing(false); showToast("Refreshed"); };
   const afterRemove=(d)=>{
     setRemoving(null); setSelected(null); reloadPlayers();
     setRemovedUndo({ log_id:d.log_id, name:d.name });
@@ -1265,26 +1290,49 @@ export default function Players() {
   // Keyboard shortcuts — #23
   useEffect(()=>{
     const h=(e)=>{
-      if(e.key==="/"&&!["INPUT","TEXTAREA"].includes(document.activeElement?.tagName)){
+      const typing=["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName)||!!document.activeElement?.isContentEditable;
+      if(!shortcutsOn&&e.key!=="Escape") return;
+      if(e.key==="/"&&!typing){
         e.preventDefault(); searchRef.current?.focus();
       }
-      if((e.metaKey||e.ctrlKey)&&e.key==="z"){ e.preventDefault(); handleUndo(); }
-      if(e.key==="Escape"){ setSelected(null); setInlineTierRow(null); setShowColMenu(false); }
-      if(e.key==="ArrowDown"&&selected){
+      if((e.metaKey||e.ctrlKey)&&e.key==="z"&&!typing){ e.preventDefault(); handleUndo(); }
+      if(e.key==="Escape"){ setSelected(null); setInlineTierRow(null); setShowColMenu(false); setShowMore(false); }
+      if(e.key==="ArrowDown"&&selected&&!typing){
         const idx=filtered.findIndex(p=>p.id===selected.id);
         if(idx<filtered.length-1)setSelected(filtered[idx+1]);
       }
-      if(e.key==="ArrowUp"&&selected){
+      if(e.key==="ArrowUp"&&selected&&!typing){
         const idx=filtered.findIndex(p=>p.id===selected.id);
         if(idx>0)setSelected(filtered[idx-1]);
       }
-      if(e.key==="?"){ setShowShortcuts(s=>!s); }
+      if(e.key==="?"&&!typing){ setShowShortcuts(s=>!s); }
     };
     window.addEventListener("keydown",h);
     return()=>window.removeEventListener("keydown",h);
-  },[selected,undoStack]);
+  },[selected,undoStack,shortcutsOn]);
 
-  // Score range for spark bar — #5
+  useEffect(()=>{ try{ localStorage.setItem(VIEWS_KEY,JSON.stringify(savedViews.filter(v=>!DEFAULT_VIEWS.some(d=>d.name===v.name)))); }catch{} },[savedViews]);
+  useEffect(()=>{ try{ localStorage.setItem("grsh_players_shortcuts",shortcutsOn?"1":"0"); }catch{} },[shortcutsOn]);
+  useEffect(()=>{ try{ localStorage.setItem("grsh_players_overview",overviewOpen?"1":"0"); }catch{} },[overviewOpen]);
+
+  // Filters live in the address bar (f_ params) so a view can be bookmarked, shared with another admin, and survives refresh.
+  useEffect(()=>{
+    if(urlReady.current) return; urlReady.current=true;
+    const u=new URLSearchParams(window.location.search); const g=(k)=>u.get("f_"+k)||"";
+    if(g("q")) setSearch(g("q")); if(g("nl")==="1") setIsNL(true);
+    if(g("div")) setFilterDiv(g("div")); if(g("pos")) setFilterPos(g("pos")); if(g("status")) setFilterStatus(g("status"));
+    if(g("pay")) setFilterPayment(g("pay")); if(g("type")) setFilterType(g("type")); if(g("warn")==="1") setFilterWarn(true);
+    if(["registered","returning","all"].includes(g("scope"))){ setScope(g("scope")); scopeInit.current=true; }
+    if(g("sort")) setSortKey(g("sort")); if(g("dir")==="asc"||g("dir")==="desc") setSortDir(g("dir"));
+  },[]);
+  useEffect(()=>{
+    if(!urlReady.current) return;
+    const u=new URLSearchParams(window.location.search);
+    const put=(k,v)=>{ if(v) u.set("f_"+k,v); else u.delete("f_"+k); };
+    put("q",search); put("nl",isNL?"1":""); put("div",filterDiv); put("pos",filterPos); put("status",filterStatus); put("pay",filterPayment); put("type",filterType); put("warn",filterWarn?"1":"");
+    put("scope",scope!=="all"?scope:""); put("sort",sortKey!=="score"?sortKey:""); put("dir",sortDir!=="desc"?sortDir:"");
+    try{ window.history.replaceState(null,"",`${window.location.pathname}?${u.toString()}${window.location.hash}`); }catch{}
+  },[search,isNL,filterDiv,filterPos,filterStatus,filterPayment,filterType,filterWarn,scope,sortKey,sortDir]);  // Score range for spark bar — #5
   const scoreRange = useMemo(()=>{
     const scores=players.map(p=>computeScore(p.skill_tier_reported,p.years_experience,p.committee_score_adjustment));
     return { min:Math.min(...scores,0), max:Math.max(...scores,15) };
@@ -1293,7 +1341,7 @@ export default function Players() {
   // Division capacity warnings — #13
   const capWarnings = useMemo(()=>{
     const counts={};
-    players.forEach(p=>{ if(p.division_requested){counts[p.division_requested]=(counts[p.division_requested]||0)+1; }});
+    players.forEach(p=>{ if(p.division_requested&&p.registered_this_season!==false){counts[p.division_requested]=(counts[p.division_requested]||0)+1; }});
     return Object.entries(counts).filter(([div,n])=>capOf(div)>0&&n>capOf(div));
   },[players]);
 
@@ -1319,7 +1367,7 @@ export default function Players() {
     if(filterStatus)  p=p.filter(x=>x.status===filterStatus);
     if(filterPayment) p=p.filter(x=>x.payment_status===filterPayment);
     if(filterType)    p=p.filter(x=>x.player_type===filterType);
-    if(filterWarn)    p=p.filter(x=>x.sandbagging_flag);
+    if(filterWarn)    p=p.filter(isWarn);
     p.sort((a,b)=>{
       if(sortKey==="score"){
         const av=computeScore(a.skill_tier_reported,a.years_experience,a.committee_score_adjustment);
@@ -1342,9 +1390,10 @@ export default function Players() {
     total:   filtered.length,
     paid:    filtered.filter(p=>p.registered_this_season!==false&&p.payment_status==="paid").length,
     unpaid:  filtered.filter(p=>p.registered_this_season!==false&&p.payment_status==="pending").length,
+    waived:  filtered.filter(p=>p.registered_this_season!==false&&p.payment_status==="waived").length,
     subs:    filtered.filter(p=>p.player_type==="sub").length,
     goalies: filtered.filter(p=>p.position==="goaltender").length,
-    warnings:filtered.filter(p=>p.sandbagging_flag).length,
+    warnings:filtered.filter(isWarn).length,
   }),[filtered]);
 
   const funnelCounts = useMemo(()=>{
@@ -1370,10 +1419,12 @@ export default function Players() {
     if(unpaid) items.push({key:"unpaid_on_team",sev:"high",count:unpaid,text:`player${unpaid!==1?"s are":" is"} on a team but ha${unpaid!==1?"ven't":"sn't"} paid`});
     capWarnings.forEach(([div,c])=>items.push({key:`cap_${div}`,sev:"high",count:c-capOf(div),text:`over capacity in ${DIVISION_LABEL[div]||div} (${c}/${capOf(div)})`,div,cta:"Show division"}));
     const inc=n(QUEUE_FILTERS.incomplete);
-    if(inc) items.push({key:"incomplete",sev:"med",count:inc,text:`registrant${inc!==1?"s":""} missing a division or position`});
+    if(inc) items.push({key:"incomplete",sev:"med",count:inc,text:`registrant${inc!==1?"s":""} missing a division, position or age`});
     if(dupeCount) items.push({key:"duplicates",sev:"med",count:dupeCount,text:`possible duplicate record${dupeCount!==1?"s":""}`,cta:"Review"});
     const sb=n(QUEUE_FILTERS.sandbagging);
     if(sb) items.push({key:"sandbagging",sev:"med",count:sb,text:`sandbagging flag${sb!==1?"s":""} to review`});
+    const am=n(QUEUE_FILTERS.age_mismatch); if(am) items.push({key:"age_mismatch",sev:"med",count:am,text:`player${am!==1?"s":""} under 45 registered for 45A`});
+    const im=n(QUEUE_FILTERS.imported_only); if(im) items.push({key:"imported_only",sev:"info",count:im,text:`registration${im!==1?"s":""} created by the historical import, not a form. Confirm they really registered`,cta:"Review"});
     if(funnelCounts.opened) items.push({key:"funnel_opened",sev:"info",count:funnelCounts.opened,text:`opened their renewal invite but haven't registered`,funnel:"opened",cta:"Nudge"});
     if(funnelCounts.not_invited) items.push({key:"invite_all",sev:"info",count:funnelCounts.not_invited,text:`returning player${funnelCounts.not_invited!==1?"s":""} not invited yet`,invite:true,cta:"Invite"});
     const order={high:0,med:1,info:2};
@@ -1398,7 +1449,8 @@ export default function Players() {
 
   const handleSave=async(updated)=>{
     const snap=snapshot();
-    pushUndo(snap);
+    const old=players.find(p=>p.id===updated.id)||{};
+    pushUndo(snap,()=>patchPlayer(updated.id,{skill_tier_assigned:old.skill_tier_assigned||"",notes:old.notes||"",status:old.status||"registered"}));
     if(isOffline){ setOfflineChanges(c=>c+1); setPlayers(ps=>ps.map(p=>p.id===updated.id?{...p,...updated}:p)); showToast("⚡ Saved offline — will sync when back online"); return; }
     try{
       const res=await fetch(`${API}/players/${updated.id}`,{method:"PATCH",headers:{"X-WP-Nonce":NONCE,"Content-Type":"application/json"},body:JSON.stringify({skill_tier_assigned:updated.skill_tier_assigned,notes:updated.notes,status:updated.status})});
@@ -1413,29 +1465,42 @@ export default function Players() {
     if(!editingAdj) return;
     const id=editingAdj.id;
     const snap=snapshot();
-    pushUndo(snap);
+    const oldAdj=editingAdj.committee_score_adjustment||0, oldNote=editingAdj.committee_adjustment_note||"";
+    pushUndo(snap,()=>patchPlayer(id,{committee_score_adjustment:oldAdj,committee_adjustment_note:oldNote}));
     setPlayers(ps=>ps.map(p=>p.id===id?{...p,committee_score_adjustment:value,committee_adjustment_note:note}:p));
     try{ await fetch(`${API}/players/${id}`,{method:"PATCH",headers:{"X-WP-Nonce":NONCE,"Content-Type":"application/json"},body:JSON.stringify({committee_score_adjustment:value,committee_adjustment_note:note})}); }catch{}
     setEditingAdj(null);
     showToast("✓ Score adjusted");
   };
 
-  // #15 inline tier save
-  const saveInlineTier=(player,newTier)=>{
-    const snap=snapshot();
-    pushUndo(snap);
+  // #15 inline tier save: saved to the server; Undo puts the old tier back on the server too.
+  const saveInlineTier=async(player,newTier)=>{
+    const snap=snapshot(); const oldTier=player.skill_tier_assigned||"";
+    pushUndo(snap,()=>patchPlayer(player.id,{skill_tier_assigned:oldTier}));
     setPlayers(ps=>ps.map(p=>p.id===player.id?{...p,skill_tier_assigned:newTier}:p));
     setInlineTierRow(null);
-    showToast(`✓ Tier updated to ${newTier}`);
+    const ok=await patchPlayer(player.id,{skill_tier_assigned:newTier});
+    if(!ok){
+      setPlayers(ps=>ps.map(p=>p.id===player.id?{...p,skill_tier_assigned:player.skill_tier_assigned||null}:p));
+      setUndoStack(s=>s.slice(1));
+      showToast("Tier was NOT saved (the server refused it). Nothing changed.",6000);
+    } else showToast(`✓ Tier saved: ${newTier}`);
   };
 
-  // #11 bulk actions
+  // #11 bulk status change: saved to the server for every selected player; any that fail are put back.
   const bulkUpdateStatus=async(newStatus)=>{
     const ids=[...selectedIds];
-    if(ids.length>=5&&!window.confirm(`Update status to "${newStatus.replace("_"," ")}" for ${ids.length} players?`))return;
+    if(!window.confirm(`Change status to "${newStatus.replace("_"," ")}" for ${ids.length} player${ids.length!==1?"s":""}? This is saved immediately.`)) return;
+    const before=Object.fromEntries(players.filter(p=>ids.includes(p.id)).map(p=>[p.id,p.status]));
+    pushUndo(snapshot(),()=>Promise.all(ids.map(id=>patchPlayer(id,{status:before[id]||"registered"}))).then(r=>r.every(Boolean)));
     setPlayers(ps=>ps.map(p=>ids.includes(p.id)?{...p,status:newStatus}:p));
     setSelectedIds(new Set());
-    showToast(`✓ ${ids.length} players updated`);
+    const results=await Promise.all(ids.map(id=>patchPlayer(id,{status:newStatus}).then(ok=>[id,ok])));
+    const failed=results.filter(([,ok])=>!ok).map(([id])=>id);
+    if(failed.length){
+      setPlayers(ps=>ps.map(p=>failed.includes(p.id)?{...p,status:before[p.id]}:p));
+      showToast(`${failed.length} of ${ids.length} could not be saved and were put back`,7000);
+    } else showToast(`✓ ${ids.length} player${ids.length!==1?"s":""} saved`);
   };
 
   // #8 Jersey size view
@@ -1445,21 +1510,26 @@ export default function Players() {
     return counts;
   },[filtered]);
 
-  // WOW 6 send email
+  // Email: this page does NOT send mail. It copies the addresses and opens a draft in the admin's own email app.
   const handleSendEmail=(subject,body)=>{
     const targets=selectedIds.size>0?players.filter(p=>selectedIds.has(p.id)):filtered;
-    showToast(`📧 Sent to ${targets.length} players`);
+    const addrs=targets.map(p=>p.email).filter(Boolean);
+    let copied=false;
+    try{ navigator.clipboard?.writeText(addrs.join(", ")); copied=true; }catch{}
+    if(addrs.length<=40){
+      window.location.href=`mailto:?bcc=${encodeURIComponent(addrs.join(","))}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    }
+    showToast(`${copied?"Copied":"Could not copy"} ${addrs.length} address${addrs.length!==1?"es":""}${addrs.length>40?". Too many for a draft link, paste them into BCC":""}. Nothing was sent.`,7000);
     setShowEmail(false);
-    const newComm=`${subject} · ${new Date().toLocaleDateString()}`;
-    setPlayers(ps=>ps.map(p=>targets.some(t=>t.id===p.id)?{...p,comms:[...(p.comms||[]),newComm]}:p));
-    setSelectedIds(new Set());
   };
 
   // Export CSV
   const exportCSV=()=>{
     const rows=[["Last","First","Email","Phone","Division","Position","Tier","Score","Age","Type","Payment","Status","Jersey"],
       ...filtered.map(p=>[p.last_name,p.first_name,p.email,p.phone||"",DIVISION_LABEL[p.division_requested]||"",POSITION_LABEL[p.position]||"",p.skill_tier_assigned||p.skill_tier_reported,computeScore(p.skill_tier_reported,p.years_experience,p.committee_score_adjustment).toFixed(1),p.age,p.player_type,p.payment_status,p.status,p.jersey_size||""])];
-    const csv=rows.map(r=>r.map(c=>`"${c}"`).join(",")).join("\n");
+    // Quote every cell, double any quotes, and defuse cells that start with = + - @ (spreadsheet formula injection from registrant-typed text).
+    const esc=(c)=>{ let v=String(c??""); if(/^[=+\-@\t\r]/.test(v)) v="'"+v; return `"${v.replace(/"/g,'""')}"`; };
+    const csv=rows.map(r=>r.map(esc).join(",")).join("\n");
     const blob=new Blob([csv],{type:"text/csv"});
     const url=URL.createObjectURL(blob);
     const a=document.createElement("a");
@@ -1468,17 +1538,35 @@ export default function Players() {
 
   const toggleSelect=(id,e)=>{ e.stopPropagation(); setSelectedIds(prev=>{const n=new Set(prev);n.has(id)?n.delete(id):n.add(id);return n;}); };
   const activeFilters=[filterDiv,filterPos,filterStatus,filterPayment,filterType].filter(Boolean).length+(filterWarn?1:0);
-  const SortIcon=({k})=><span style={{ marginLeft:3,opacity:sortKey===k?1:0.25,fontSize:10 }}>{sortKey===k?(sortDir==="asc"?"↑":"↓"):"↕"}</span>;
-  const ALL_COLS=[{k:"player",l:"Player"},{k:"division",l:"Division"},{k:"position",l:"Position"},{k:"tier",l:"Tier"},{k:"score",l:"Score"},{k:"age",l:"Age"},{k:"type",l:"Type"},{k:"payment",l:"Payment"},{k:"status",l:"Status"}];
+  const SortIcon=({k})=><span style={{ marginLeft:3,opacity:sortKey===k?1:0.25,fontSize:11 }}>{sortKey===k?(sortDir==="asc"?"↑":"↓"):"↕"}</span>;
+  // Counts beside each filter option ("45A (12)"), worked out inside the current scope.
+  const inScope=players.filter(x=>funnel?renewStage(x,invites)===funnel:scope==="registered"?x.registered_this_season!==false:scope==="returning"?x.registered_this_season===false:true);
+  const tally=(fn)=>inScope.reduce((a,p)=>{ const k=fn(p); if(k) a[k]=(a[k]||0)+1; return a; },{});
+  const cnt={ div:tally(p=>p.division_requested), pos:tally(p=>p.position), status:tally(p=>p.status), pay:tally(p=>p.payment_status), type:tally(p=>p.player_type) };  const ALL_COLS=[{k:"player",l:"Player"},{k:"division",l:"Division"},{k:"position",l:"Position"},{k:"tier",l:"Tier"},{k:"score",l:"Score"},{k:"age",l:"Age"},{k:"type",l:"Type"},{k:"payment",l:"Payment"},{k:"status",l:"Status"}];
 
   return (
-    <div style={{ background:"#F6F5F0",minHeight:"100vh" }}>
+    <div className="p-root" style={{ background:"#F6F5F0",minHeight:"100vh" }}>
       <style>{`
         @keyframes shimmer{0%{background-position:-400px 0}100%{background-position:400px 0}}
         @keyframes slideUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
         @keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
         .prow:hover{background:#F0F4FF!important}
         .prow:focus{outline:2px solid #1a1a2e;outline-offset:-2px}
+        .p-root :is(button,select,input,textarea,a,[tabindex]):focus-visible{outline:2px solid #1a1a2e!important;outline-offset:2px!important;box-shadow:0 0 0 4px rgba(212,160,23,.55)!important}
+        .p-root button,.p-root select{min-height:28px}
+        .p-root input[type=checkbox]{width:18px;height:18px;cursor:pointer}
+        .p-root td,.p-root th{font-variant-numeric:tabular-nums}
+        .p-overview{display:grid;grid-template-columns:minmax(300px,5fr) 7fr;gap:8px;margin-bottom:8px;align-items:start}
+        .p-overview > div{margin-bottom:0!important}
+        .p-overview > div > div{margin-bottom:0!important}
+        @media(max-width:1100px){.p-overview{grid-template-columns:1fr}}
+        .p-more-menu{position:absolute;top:110%;right:0;z-index:160;background:#fff;border:1px solid #E8E6DF;border-radius:10px;padding:6px;min-width:200px;box-shadow:0 8px 24px rgba(0,0,0,.12);display:flex;flex-direction:column;gap:2px}
+        .p-more-menu > button,.p-more-menu .p-col-wrap > button{width:100%;text-align:left;background:transparent!important;border:none!important}
+        .p-more-menu > button:hover,.p-more-menu .p-col-wrap > button:hover{background:#F0F4FF!important}
+        .p-ract{opacity:0;transition:opacity .15s;display:inline-flex;gap:6px;align-items:center}
+        .prow:hover .p-ract,.prow:focus-within .p-ract{opacity:1}
+        .p-ract a,.p-ract button{color:#1a1a2e;background:none;border:none;cursor:pointer;font-size:14px;text-decoration:none;padding:2px 4px}
+        @media (prefers-reduced-motion: reduce){.p-root *{animation:none!important;transition:none!important}}
         @media(max-width:768px){.p-split{flex-direction:column!important}}
         /* Scrollable table body with sticky header */
         .p-tbl-scroll{overflow-y:auto;max-height:calc(100vh - var(--wp-admin--admin-bar--height,32px) - 258px)}
@@ -1521,10 +1609,11 @@ export default function Players() {
         <div style={{ position:"fixed",inset:0,background:"rgba(0,0,0,.4)",zIndex:2000,display:"flex",alignItems:"center",justifyContent:"center" }} onClick={()=>setShowShortcuts(false)}>
           <div style={{ background:"#fff",borderRadius:14,padding:"24px",maxWidth:400,width:"90vw",boxShadow:"0 24px 60px rgba(0,0,0,.2)" }} onClick={e=>e.stopPropagation()}>
             <h2 style={{ fontFamily:"'Fraunces',serif",fontSize:18,fontWeight:700,color:"#1a1a2e",margin:"0 0 16px" }}>Keyboard shortcuts</h2>
+            <label style={{ display:"flex",alignItems:"center",gap:8,fontFamily:"'DM Mono',monospace",fontSize:12,color:"#1a1a2e",marginBottom:12 }}><input type="checkbox" checked={shortcutsOn} onChange={e=>setShortcutsOn(e.target.checked)}/> Single-key shortcuts on (/, ?, arrow keys)</label>
             {[["/ or Ctrl+F","Focus search"],["↑ ↓","Navigate rows"],["Enter","Open player drawer"],["Esc","Close drawer / clear"],["Ctrl+Z","Undo last change"],["?","Toggle this panel"]].map(([k,v])=>(
               <div key={k} style={{ display:"flex",justifyContent:"space-between",padding:"6px 0",borderBottom:"1px solid #F0EEE8" }}>
-                <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#F6F5F0",padding:"2px 8px",borderRadius:5,color:"#1a1a2e" }}>{k}</span>
-                <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#555" }}>{v}</span>
+                <span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#F6F5F0",padding:"2px 8px",borderRadius:5,color:"#1a1a2e" }}>{k}</span>
+                <span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#555" }}>{v}</span>
               </div>
             ))}
           </div>
@@ -1534,51 +1623,57 @@ export default function Players() {
       <div className="p-split" style={{ display:"flex",height:"calc(100vh - var(--wp-admin--admin-bar--height, 32px))",overflow:"hidden" }}>
 
         {/* ── Table side ───────────────────────────────────────────────────── */}
-        <div style={{ flex:1,overflowY:"auto",padding:"14px 20px 20px",minWidth:0 }}>
+        <div style={{ flex:1,overflowY:"auto",padding:`14px ${selected?20:84}px 20px 20px`,minWidth:0,maxWidth:selected?"none":1560,margin:selected?0:"0 auto" }}>
 
           {/* WOW 10: Offline banner */}
-          {isOffline&&<div style={{ background:"#FEF3C7",border:"1px solid #FDE68A",borderRadius:8,padding:"8px 14px",marginBottom:10,fontFamily:"'DM Mono',monospace",fontSize:11,color:"#92400E",fontWeight:500 }}>⚡ Offline mode — {offlineChanges>0?`${offlineChanges} change${offlineChanges!==1?"s":""} queued for sync`:"changes will sync when back online"}</div>}
+          {isOffline&&<div style={{ background:"#FEF3C7",border:"1px solid #FDE68A",borderRadius:8,padding:"8px 14px",marginBottom:10,fontFamily:"'DM Mono',monospace",fontSize:12,color:"#92400E",fontWeight:500 }}>⚡ Offline mode — {offlineChanges>0?`${offlineChanges} change${offlineChanges!==1?"s":""} queued for sync`:"changes will sync when back online"}</div>}
 
-          {/* WOW 2: Live feed */}
+          {loadError&&<div role="alert" style={{ background:"#FEF2F2",border:"1px solid #FCA5A5",borderRadius:8,padding:"10px 14px",marginBottom:10,fontFamily:"'DM Mono',monospace",fontSize:12,color:"#991B1B",display:"flex",justifyContent:"space-between",gap:10,alignItems:"center" }}><span>{loadError}</span><button onClick={refreshNow} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#991B1B",color:"#fff",border:"none",padding:"5px 14px",borderRadius:6,cursor:"pointer" }}>Try again</button></div>}          {/* WOW 2: Live feed */}
           {liveCount!==null&&liveCount>players.length&&(
-            <div style={{ background:"#E0F0FF",border:"1px solid #93C5FD",borderRadius:8,padding:"8px 14px",marginBottom:10,fontFamily:"'DM Mono',monospace",fontSize:11,color:"#1A4F8A",fontWeight:500,display:"flex",justifyContent:"space-between",alignItems:"center" }}>
+            <div style={{ background:"#E0F0FF",border:"1px solid #93C5FD",borderRadius:8,padding:"8px 14px",marginBottom:10,fontFamily:"'DM Mono',monospace",fontSize:12,color:"#1A4F8A",fontWeight:500,display:"flex",justifyContent:"space-between",alignItems:"center" }}>
               ← {liveCount-players.length} new registration{liveCount-players.length!==1?"s":""} detected
-              <button onClick={()=>window.location.reload()} style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#1A4F8A",color:"#fff",border:"none",padding:"3px 10px",borderRadius:4,cursor:"pointer" }}>Reload →</button>
+              <button onClick={()=>window.location.reload()} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#1A4F8A",color:"#fff",border:"none",padding:"3px 10px",borderRadius:4,cursor:"pointer" }}>Reload →</button>
             </div>
           )}
 
           {/* #13 capacity warnings */}
           {capWarnings.map(([div,n])=>(
-            <div key={div} style={{ background:"#FEF2F2",border:"1px solid #FCA5A5",borderRadius:8,padding:"8px 14px",marginBottom:8,fontFamily:"'DM Mono',monospace",fontSize:11,color:"#991B1B" }}>
+            <div key={div} style={{ background:"#FEF2F2",border:"1px solid #FCA5A5",borderRadius:8,padding:"8px 14px",marginBottom:8,fontFamily:"'DM Mono',monospace",fontSize:12,color:"#991B1B" }}>
               ⚠ {DIVISION_LABEL[div]||div} over capacity — {n} registered, cap is {capOf(div)}
               <a href="/wp-admin/admin.php?page=grsh-tm-alternates" style={{ marginLeft:8,color:"#991B1B",fontWeight:600 }}>Review alternates →</a>
             </div>
           ))}
 
-          {/* Header */}
+          <SectionNav current="grsh-tm-players"/>          {/* Header */}
           <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:14,flexWrap:"wrap",gap:10 }}>
             <div>
-              <div style={{ display:"inline-block",fontFamily:"'DM Mono',monospace",fontSize:10,fontWeight:500,letterSpacing:".1em",textTransform:"uppercase",background:"#1a1a2e",color:"#D4A017",padding:"3px 12px",borderRadius:99,marginBottom:6 }}>Season 2027</div>
+              <div style={{ display:"inline-block",fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:500,letterSpacing:".1em",textTransform:"uppercase",background:"#1a1a2e",color:"#D4A017",padding:"3px 12px",borderRadius:99,marginBottom:6 }}>Season 2027</div>
               <h1 style={{ fontFamily:"'Fraunces',serif",fontSize:26,fontWeight:700,color:"#1a1a2e",margin:"0 0 3px",letterSpacing:"-.5px" }}>Players</h1>
-              <p style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#aaa",margin:0 }}>
-                Player pool · {regCount} registered{retCount>0&&` · ${retCount} returning`}
+              <p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270",margin:0 }}>
+                Player pool · {regCount} registered{retCount>0&&` · ${retCount} returning`}{funnelCounts.not_invited>0&&` · ${funnelCounts.not_invited} not invited`}{lastLoaded&&` · updated ${lastLoaded.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}`}
+                <button onClick={refreshNow} disabled={refreshing} style={{ marginLeft:10,fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"2px 10px",borderRadius:99,cursor:"pointer" }}>{refreshing?"Refreshing...":"↻ Refresh"}</button>
+                <button onClick={()=>setOverviewOpen(o=>!o)} aria-expanded={overviewOpen} style={{ marginLeft:6,fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"2px 10px",borderRadius:99,cursor:"pointer" }}>{overviewOpen?"Hide overview":"Show overview"}</button>
                 {/* #24 empty state sync prompt */}
                 {players.length===0&&<a href="#" style={{ marginLeft:8,color:"#1a1a2e",fontWeight:600 }}>Sync from WPForms →</a>}
               </p>
             </div>
             <div style={{ display:"flex",gap:7,alignItems:"center",flexWrap:"wrap" }}>
+              {inviteTargets.length>0&&<button onClick={()=>setShowInvite(true)} title="Opens a preview. Nothing is sent until you confirm." style={{ fontFamily:"'DM Mono',monospace",fontSize:12,fontWeight:600,background:"#1a1a2e",color:"#D4A017",border:"none",padding:"8px 16px",borderRadius:8,cursor:"pointer" }}>✉ Invite {inviteTargets.length} to register</button>}
               {/* WOW 5 dupes */}
-              {dupeCount>0&&<button onClick={()=>setShowDupes(true)} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#FEF3C7",border:"1px solid #FDE68A",color:"#92400E",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>⧉ {dupeCount} possible duplicate{dupeCount!==1?"s":""}</button>}
-              {/* WOW 4 draft preview */}
-              <button onClick={()=>setShowDraftPrev(true)} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#EEF2FF",border:"1px solid #C7D2FE",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>⬡ Draft preview</button>
-              {/* WOW 6 email */}
-              <button onClick={()=>setShowEmail(true)} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#fff",border:"1px solid #E8E6DF",color:"#666",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>📧 Email</button>
-              {/* #3 column toggle */}
+              {dupeCount>0&&<button onClick={()=>setShowDupes(true)} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#FEF3C7",border:"1px solid #FDE68A",color:"#92400E",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>⧉ {dupeCount} possible duplicate{dupeCount!==1?"s":""}</button>}
               <div style={{ position:"relative" }}>
-                <button onClick={()=>setShowColMenu(c=>!c)} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#fff",border:"1px solid #E8E6DF",color:"#666",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>⊞ Columns</button>
+                <button onClick={()=>setShowMore(m=>!m)} aria-expanded={showMore} aria-haspopup="true" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>More ▾</button>
+                {showMore&&<><div onClick={()=>setShowMore(false)} style={{ position:"fixed",inset:0,zIndex:150 }}/><div className="p-more-menu" onClick={e=>{ if(e.target.closest("button")&&!e.target.closest(".p-col-wrap")) setShowMore(false); }}>
+              {/* WOW 4 draft preview */}
+              <button onClick={()=>setShowDraftPrev(true)} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#EEF2FF",border:"1px solid #C7D2FE",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>⬡ Draft preview</button>
+              {/* WOW 6 email */}
+              <button onClick={()=>setShowEmail(true)} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#666",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>📧 Email</button>
+              {/* #3 column toggle */}
+              <div className="p-col-wrap" style={{ position:"relative" }}>
+                <button onClick={()=>setShowColMenu(c=>!c)} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#666",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>⊞ Columns</button>
                 {showColMenu&&<div style={{ position:"absolute",top:"110%",right:0,background:"#fff",border:"1px solid #E8E6DF",borderRadius:10,padding:"12px",zIndex:200,minWidth:160,boxShadow:"0 8px 24px rgba(0,0,0,.12)" }}>
                   {ALL_COLS.map(col=>(
-                    <label key={col.k} style={{ display:"flex",alignItems:"center",gap:8,padding:"4px 0",cursor:"pointer",fontFamily:"'DM Mono',monospace",fontSize:11,color:"#555" }}>
+                    <label key={col.k} style={{ display:"flex",alignItems:"center",gap:8,padding:"4px 0",cursor:"pointer",fontFamily:"'DM Mono',monospace",fontSize:12,color:"#555" }}>
                       <input type="checkbox" checked={visibleCols.includes(col.k)} onChange={()=>setVisibleCols(v=>v.includes(col.k)?v.filter(c=>c!==col.k):[...v,col.k])} />
                       {col.l}
                     </label>
@@ -1586,64 +1681,75 @@ export default function Players() {
                 </div>}
               </div>
               {/* #8 jersey */}
-              <button onClick={()=>setShowJersey(j=>!j)} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:showJersey?"#1a1a2e":"#fff",color:showJersey?"#D4A017":"#666",border:`1px solid ${showJersey?"#1a1a2e":"#E8E6DF"}`,padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>🎽 Jerseys</button>
+              <button onClick={()=>setShowJersey(j=>!j)} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:showJersey?"#1a1a2e":"#fff",color:showJersey?"#D4A017":"#666",border:`1px solid ${showJersey?"#1a1a2e":"#E8E6DF"}`,padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>🎽 Jerseys</button>
               {/* Export */}
-              <button onClick={exportCSV} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#F6F5F0",border:"1px solid #E8E6DF",color:"#666",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>↓ Export CSV</button>
-              <button onClick={()=>setShowRemoved(true)} title="Players removed from 2027 can be restored here" style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#F6F5F0",border:"1px solid #E8E6DF",color:"#666",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>↩ Removed</button>
+              <button onClick={exportCSV} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#F6F5F0",border:"1px solid #E8E6DF",color:"#666",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>↓ Export CSV</button>
+              <button onClick={()=>setShowRemoved(true)} title="Players removed from 2027 can be restored here" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#F6F5F0",border:"1px solid #E8E6DF",color:"#666",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>↩ Removed</button>
               {/* #23 shortcuts */}
-              <button onClick={()=>setShowShortcuts(true)} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#F6F5F0",border:"1px solid #E8E6DF",color:"#888",padding:"7px 10px",borderRadius:8,cursor:"pointer" }}>?</button>
+              <button onClick={()=>setShowShortcuts(true)} aria-label="Keyboard shortcuts" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#F6F5F0",border:"1px solid #E8E6DF",color:"#5B6270",padding:"7px 10px",borderRadius:8,cursor:"pointer" }}>?</button></div></>}</div>
             </div>
           </div>
 
           {/* #8 Jersey view */}
           {showJersey&&(
             <div style={{ background:"#fff",border:"1px solid #E8E6DF",borderRadius:10,padding:"14px 16px",marginBottom:12 }}>
-              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",textTransform:"uppercase",letterSpacing:".08em",marginBottom:10 }}>Jersey size distribution ({filtered.length} filtered players)</div>
+              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".08em",marginBottom:10 }}>Jersey size distribution ({filtered.length} filtered players)</div>
               <div style={{ display:"flex",gap:10,flexWrap:"wrap" }}>
                 {Object.entries(jerseyView).sort().map(([size,n])=>(
                   <div key={size} style={{ background:"#F6F5F0",borderRadius:8,padding:"8px 14px",textAlign:"center" }}>
                     <div style={{ fontFamily:"'Fraunces',serif",fontSize:18,fontWeight:700,color:"#1a1a2e" }}>{n}</div>
-                    <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa" }}>{size}</div>
+                    <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270" }}>{size}</div>
                   </div>
                 ))}
               </div>
             </div>
           )}
 
+          {overviewOpen&&<div className="p-overview"><div style={{ display:"flex",flexDirection:"column",gap:8,minWidth:0 }}>
+            {cohortTotal>0&&<RenewalFunnel counts={funnelCounts} total={cohortTotal} active={funnel}
+              onPick={(k)=>{setFunnel(k);setQueueKey("");setPage(1);}}
+              onInvite={()=>setShowInvite(true)} inviteTargets={inviteTargets.length}/>}
           {/* #14 Pipeline */}
-          {showPipeline&&<PipelineBar players={filtered.length<players.length?players:players} onStageClick={(st)=>setFilterStatus(f=>f===st?"":st)}/>}
+          {showPipeline&&<PipelineBar players={filtered.length<players.length?players:players} onStageClick={(st)=>setFilterStatus(f=>f===st?"":st)}/>}</div>
 
           {/* #19 Div capacity bars */}
           {!filterDiv&&(
             <div style={{ background:"#fff",border:"1px solid #E8E6DF",borderRadius:10,padding:"10px 14px",marginBottom:8 }}>
-              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",textTransform:"uppercase",letterSpacing:".08em",marginBottom:8 }}>Division capacity</div>
+              <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".08em",marginBottom:8 }}>Division capacity</div>
               <div style={{ display:"flex",gap:10,flexWrap:"wrap" }}>
                 {ALL_DIVISIONS.map(div=>{
-                  const n=players.filter(p=>p.division_requested===div).length;
+                  const inDiv=players.filter(p=>p.division_requested===div&&p.registered_this_season!==false);
+                  const n=inDiv.length;
+                  const nPaid=inDiv.filter(p=>p.payment_status==="paid").length;
+                  const nG=inDiv.filter(p=>p.position==="goaltender").length;
                   const cv=capacityView(n,div,DIV_REG);
                   const col=cv.kind!=="draft"?"#6B7280":cv.over?"#991B1B":cv.pct>=85?"#92400E":"#166534";
-                  const dc=DIVISION_COLOR[div]||{};
+                  const dc=divColor(div);
                   return (
-                    <div key={div} onClick={()=>setFilterDiv(f=>f===div?"":div)} title={cv.title}
+                    <div key={div} role="button" tabIndex={0} aria-pressed={filterDiv===div} onKeyDown={e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); setFilterDiv(f=>f===div?"":div); } }} onClick={()=>setFilterDiv(f=>f===div?"":div)} title={cv.title}
                       style={{ flex:1,minWidth:80,cursor:"pointer",padding:"8px 10px",
                         background:filterDiv===div?dc.bg||"#F6F5F0":"#F6F5F0",borderRadius:8,
                         border:`1px solid ${filterDiv===div?dc.border||"#E8E6DF":"transparent"}` }}>
-                      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:dc.color||"#888",textTransform:"uppercase",marginBottom:4 }}>{DIVISION_LABEL[div]||div}</div>
-                      <div style={{ height:4,background:"#E8E6DF",borderRadius:99,overflow:"hidden",marginBottom:3 }}>
-                        <div style={{ height:"100%",width:`${cv.pct}%`,background:col,borderRadius:99,transition:"width .5s" }}/>
+                      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:dc.color||"#888",textTransform:"uppercase",marginBottom:4 }}>{DIVISION_LABEL[div]||div}</div>
+                      <div role="img" aria-label={`${n} registered, ${nPaid} paid`} style={{ height:6,background:"#E8E6DF",borderRadius:99,overflow:"hidden",marginBottom:4,position:"relative" }}>
+                        <div style={{ position:"absolute",left:0,top:0,height:"100%",width:`${cv.pct}%`,background:col,opacity:.35,borderRadius:99,transition:"width .5s" }}/>
+                        <div style={{ position:"absolute",left:0,top:0,height:"100%",width:`${DIV_REG.caps[div]>0?Math.min(100,Math.round(nPaid/DIV_REG.caps[div]*100)):0}%`,background:col,borderRadius:99,transition:"width .5s" }}/>
                       </div>
-                      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:col,fontWeight:500 }}>
-                        {cv.text} {cv.over&&"⚠ over"}
+                      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:col,fontWeight:500 }}>
+                        {cv.text}{cv.kind==="draft"&&` · ${nPaid} paid`} {cv.over&&"⚠ over"}
                       </div>
+                      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:nG===0?"#991B1B":"#5B6270",marginTop:2 }}>Goalies: {nG}{nG===0&&" ⚠ none"}</div>
                     </div>
                   );
                 })}
               </div>
-              {offListCount(players,ALL_DIVISIONS)>0&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#92400E",marginTop:8 }}>
+              {offListCount(players,ALL_DIVISIONS)>0&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#92400E",marginTop:8 }}>
                 {offListCount(players,ALL_DIVISIONS)} registrant{offListCount(players,ALL_DIVISIONS)===1?"":"s"} asked for a division that is switched off in Settings.
               </div>}
             </div>
           )}
+
+          </div>}
 
           {/* Attention queue: what needs a human today */}
           <AttentionQueue items={queueItems} activeKey={queueKey||(funnel?"funnel_"+funnel:"")}
@@ -1659,7 +1765,7 @@ export default function Players() {
               ].map(t=>(
                 <button key={t.k} role="tab" aria-selected={scope===t.k}
                   onClick={()=>{setScope(t.k);setPage(1);}}
-                  style={{ fontFamily:"'DM Mono',monospace",fontSize:11,border:"none",cursor:"pointer",padding:"6px 14px",borderRadius:8,
+                  style={{ fontFamily:"'DM Mono',monospace",fontSize:12,border:"none",cursor:"pointer",padding:"6px 14px",borderRadius:8,
                     background:scope===t.k?"#1a1a2e":"transparent",color:scope===t.k?"#D4A017":"#555" }}>
                   {t.label} <span style={{ opacity:.7 }}>{t.n}</span>
                 </button>
@@ -1667,51 +1773,47 @@ export default function Players() {
             </div>
           )}
 
-          {/* Renewal funnel: only when there is a returning cohort */}
-          {cohortTotal>0&&scope!=="registered"&&(
-            <RenewalFunnel counts={funnelCounts} total={cohortTotal} active={funnel}
-              onPick={(k)=>{setFunnel(k);setQueueKey("");setPage(1);}}
-              onInvite={()=>setShowInvite(true)} inviteTargets={inviteTargets.length}/>
-          )}
 
-          {/* Stats bar — #20 dynamic */}
-          <div style={{ display:"flex",gap:10,marginBottom:14,flexWrap:"wrap" }}>
+
+          <div role="group" aria-label="Quick filters" style={{ display:"flex",gap:10,marginBottom:14,flexWrap:"wrap" }}>
             {[
-              {label:"Showing",  val:stats.total,    color:"#1a1a2e",  filter:null},
-              {label:"Paid",     val:stats.paid,     color:"#166534",  filter:()=>setFilterPayment(f=>f==="paid"?"":"paid")},
-              {label:"Unpaid",   val:stats.unpaid,   color:"#92400E",  filter:()=>setFilterPayment(f=>f==="pending"?"":"pending")},
-              {label:"Subs",     val:stats.subs,     color:"#4C1D95",  filter:()=>setFilterType(f=>f==="sub"?"":"sub")},
-              {label:"Goalies",  val:stats.goalies,  color:"#1E3A8A",  filter:()=>setFilterPos(f=>f==="goaltender"?"":"goaltender")},
-              {label:"Warnings", val:stats.warnings, color:"#991B1B",  filter:()=>setFilterWarn(w=>!w)},
-            ].map(chip=>(
-              <div key={chip.label} onClick={chip.filter}
-                style={{ display:"flex",alignItems:"center",gap:8,background:"#fff",
-                  border:"1px solid #E8E6DF",borderRadius:99,padding:"5px 14px",
-                  cursor:chip.filter?"pointer":"default",userSelect:"none",
-                  transition:"background .12s" }}>
-                <span style={{ fontFamily:"'Fraunces',serif",fontSize:16,fontWeight:700,color:chip.color,lineHeight:1 }}>{chip.val}</span>
-                <span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",textTransform:"uppercase",letterSpacing:".07em" }}>{chip.label}</span>
-              </div>
-            ))}
+              {label:"Showing",  val:stats.total,    color:"#1a1a2e", on:false, filter:null},
+              {label:"Paid",     val:stats.paid,     color:"#166534", on:filterPayment==="paid",    filter:()=>setFilterPayment(f=>f==="paid"?"":"paid")},
+              {label:"Unpaid",   val:stats.unpaid,   color:"#92400E", on:filterPayment==="pending", filter:()=>setFilterPayment(f=>f==="pending"?"":"pending")},
+              {label:"Waived",   val:stats.waived,   color:"#4C1D95", on:filterPayment==="waived",  filter:()=>setFilterPayment(f=>f==="waived"?"":"waived")},
+              {label:"Subs",     val:stats.subs,     color:"#4C1D95", on:filterType==="sub",        filter:()=>setFilterType(f=>f==="sub"?"":"sub")},
+              {label:"Goalies",  val:stats.goalies,  color:"#1E3A8A", on:filterPos==="goaltender",  filter:()=>setFilterPos(f=>f==="goaltender"?"":"goaltender")},
+              {label:"Warnings", val:stats.warnings, color:"#991B1B", on:filterWarn,                filter:()=>setFilterWarn(w=>!w)},
+            ].map(chip=>{
+              const Tag=chip.filter?"button":"div";
+              return (
+                <Tag key={chip.label} type={chip.filter?"button":undefined} onClick={chip.filter||undefined} aria-pressed={chip.filter?chip.on:undefined}
+                  title={chip.filter?(chip.on?"Click to remove this filter":"Click to filter the list"):undefined}
+                  style={{ display:"flex",alignItems:"center",gap:8,background:chip.on?"#1a1a2e":"#fff",border:`1px solid ${chip.on?"#1a1a2e":"#E8E6DF"}`,borderRadius:99,padding:"5px 14px",cursor:chip.filter?"pointer":"default",userSelect:"none",transition:"background .12s" }}>
+                  <span style={{ fontFamily:"'Fraunces',serif",fontSize:16,fontWeight:700,color:chip.on?"#D4A017":chip.color,lineHeight:1 }}>{chip.val}</span>
+                  <span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:chip.on?"#D4A017":"#5B6270",textTransform:"uppercase",letterSpacing:".07em" }}>{chip.label}</span>
+                </Tag>
+              );
+            })}
           </div>
 
-          {/* #2 Saved views */}
-          <div style={{ display:"flex",gap:6,flexWrap:"wrap",marginBottom:10 }}>
-            {savedViews.map(v=>(
-              <button key={v.name} onClick={()=>applyView(v)} style={{
-                fontFamily:"'DM Mono',monospace",fontSize:10,fontWeight:500,
-                padding:"4px 12px",borderRadius:99,cursor:"pointer",
-                background:activeView===v.name?"#1a1a2e":"#fff",
-                color:activeView===v.name?"#D4A017":"#888",
-                border:`1px solid ${activeView===v.name?"#1a1a2e":"#E8E6DF"}` }}>
-                {v.name}
-              </button>
-            ))}
-            <button onClick={()=>setShowSaveView(s=>!s)} style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#F6F5F0",border:"1px dashed #D0CEC6",color:"#aaa",padding:"4px 12px",borderRadius:99,cursor:"pointer" }}>+ Save view</button>
+          {/* Saved views (kept in this browser) */}
+          <div style={{ display:"flex",gap:6,flexWrap:"wrap",marginBottom:10,alignItems:"center" }}>
+            {savedViews.map(v=>{
+              const custom=!DEFAULT_VIEWS.some(d=>d.name===v.name);
+              const on=activeView===v.name;
+              return (
+                <span key={v.name} style={{ display:"inline-flex",alignItems:"center",background:on?"#1a1a2e":"#fff",border:`1px solid ${on?"#1a1a2e":"#E8E6DF"}`,borderRadius:99 }}>
+                  <button onClick={()=>applyView(v)} aria-pressed={on} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,fontWeight:500,padding:"3px 12px",background:"transparent",border:"none",cursor:"pointer",color:on?"#D4A017":"#5B6270" }}>{v.name}</button>
+                  {custom&&<button onClick={()=>{ if(window.confirm(`Delete the saved view "${v.name}"?`)){ setSavedViews(vs=>vs.filter(x=>x.name!==v.name)); if(activeView===v.name) setActiveView(null); } }} aria-label={`Delete saved view ${v.name}`} title="Delete this view" style={{ background:"transparent",border:"none",cursor:"pointer",padding:"0 8px 0 0",fontSize:12,color:on?"#D4A017":"#5B6270" }}>✕</button>}
+                </span>
+              );
+            })}
+            <button onClick={()=>setShowSaveView(s=>!s)} title="Saves the dropdown and chip filters you have on now. Views stay in this browser only." style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px dashed #5B6270",color:"#1a1a2e",padding:"3px 12px",borderRadius:99,cursor:"pointer" }}>+ Save current filters as a view</button>
             {showSaveView&&(
               <div style={{ display:"flex",gap:6,alignItems:"center" }}>
-                <input value={newViewName} onChange={e=>setNewViewName(e.target.value)} placeholder="View name…" style={{ fontFamily:"'DM Mono',monospace",fontSize:11,border:"1px solid #E8E6DF",borderRadius:6,padding:"4px 10px",outline:"none",color:"#333" }}/>
-                <button onClick={()=>{if(newViewName){setSavedViews(vs=>[...vs,{name:newViewName,filters:{filterDiv,filterPos,filterStatus,filterPayment,filterType,filterWarn}}]);setShowSaveView(false);setNewViewName("");}}} style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#1a1a2e",color:"#D4A017",border:"none",padding:"5px 12px",borderRadius:6,cursor:"pointer" }}>Save</button>
+                <input value={newViewName} onChange={e=>setNewViewName(e.target.value)} aria-label="View name" placeholder="View name" style={{ ...inputS,width:170 }}/>
+                <button onClick={()=>{ const name=newViewName.trim(); if(!name) return; if(savedViews.some(v=>v.name===name)){ showToast("A view with that name already exists"); return; } setSavedViews(vs=>[...vs,{name,filters:{filterDiv,filterPos,filterStatus,filterPayment,filterType,filterWarn}}]); setShowSaveView(false); setNewViewName(""); setActiveView(name); showToast("✓ View saved in this browser"); }} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#1a1a2e",color:"#D4A017",border:"none",padding:"5px 12px",borderRadius:6,cursor:"pointer" }}>Save</button>
               </div>
             )}
           </div>
@@ -1721,8 +1823,8 @@ export default function Players() {
             {/* WOW 1: NL search */}
             <div style={{ display:"flex",gap:8,alignItems:"center",marginBottom:10 }}>
               <div style={{ position:"relative",flex:1 }}>
-                <span style={{ position:"absolute",top:8,left:10,color:"#aaa",fontSize:14,pointerEvents:"none" }}>⌕</span>
-                <input ref={searchRef} type="text" value={search}
+                <span style={{ position:"absolute",top:8,left:10,color:"#5B6270",fontSize:14,pointerEvents:"none" }}>⌕</span>
+                <input ref={searchRef} aria-label="Search players" type="text" value={search}
                   onChange={e=>{setSearch(e.target.value);setPage(1);setShowNLHint(isNL&&e.target.value.length>2);}}
                   placeholder={isNL?"Try: Gold Open wingers who haven't paid…":"Search name, email, tier… (press /)"}
                   style={{ fontFamily:"'DM Mono',monospace",fontSize:12,width:"100%",
@@ -1731,18 +1833,19 @@ export default function Players() {
                     padding:"8px 10px 8px 30px",color:"#333",outline:"none" }}/>
               </div>
               {/* NL toggle — WOW 1 */}
-              <button onClick={()=>{setIsNL(n=>!n);setSearch("");}}
-                style={{ fontFamily:"'DM Mono',monospace",fontSize:10,fontWeight:500,padding:"8px 12px",borderRadius:8,cursor:"pointer",whiteSpace:"nowrap",background:isNL?"#1a1a2e":"#F6F5F0",color:isNL?"#D4A017":"#888",border:`1px solid ${isNL?"#1a1a2e":"#E8E6DF"}` }}>
-                {isNL?"🧠 Smart":"🧠 Smart"}
+              <button onClick={()=>{setIsNL(n=>!n);setSearch("");}} aria-pressed={isNL} title="Plain-language search, for example: Gold Open wingers who haven't paid. It runs inside this page. Nothing is sent anywhere."
+                style={{ fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:500,padding:"8px 12px",borderRadius:8,cursor:"pointer",whiteSpace:"nowrap",background:isNL?"#1a1a2e":"#F6F5F0",color:isNL?"#D4A017":"#888",border:`1px solid ${isNL?"#1a1a2e":"#E8E6DF"}` }}>
+                {isNL?"🧠 Smart: on":"🧠 Smart: off"}
               </button>
-              {activeFilters>0&&<button onClick={clearFilters} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#FEE2E2",border:"1px solid #FCA5A5",color:"#991B1B",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>Clear {activeFilters}</button>}
+              {activeFilters>0&&<button onClick={clearFilters} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#FEE2E2",border:"1px solid #FCA5A5",color:"#991B1B",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>Clear {activeFilters}</button>}
             </div>
 
+            {isNL&&search&&(()=>{ const u=nlExplain(search); return <div role="status" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#1a1a2e",background:"#EEF2FF",border:"1px solid #C7D2FE",borderRadius:6,padding:"4px 10px",marginBottom:8 }}>{u.length?<>Understood as: {u.map((x,i)=><strong key={i} style={{ marginRight:8 }}>{x}</strong>)}<span style={{ color:"#5B6270" }}>(worked out in your browser, no AI service)</span></>:"No rules recognised, so this is searching names and emails as plain text."}</div>; })()}
             {/* NL suggestions — WOW 1 */}
             {isNL&&!search&&(
               <div style={{ display:"flex",gap:6,flexWrap:"wrap",marginBottom:8 }}>
                 {NL_SUGGESTIONS.map(s=>(
-                  <button key={s} onClick={()=>{setSearch(s);setPage(1);}} style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#F6F5F0",border:"1px solid #E8E6DF",color:"#555",padding:"4px 10px",borderRadius:99,cursor:"pointer" }}>{s}</button>
+                  <button key={s} onClick={()=>{setSearch(s);setPage(1);}} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#F6F5F0",border:"1px solid #E8E6DF",color:"#555",padding:"4px 10px",borderRadius:99,cursor:"pointer" }}>{s}</button>
                 ))}
               </div>
             )}
@@ -1750,34 +1853,34 @@ export default function Players() {
             {/* Filter dropdowns */}
             <div style={{ display:"flex",gap:10,flexWrap:"wrap",alignItems:"flex-end" }}>
               {[
-                {label:"Division",val:filterDiv,  set:setFilterDiv,  opts:ALL_DIVISIONS.map(d=>({value:d,label:DIVISION_LABEL[d]}))},
-                {label:"Position",val:filterPos,  set:setFilterPos,  opts:ALL_POSITIONS.map(p=>({value:p,label:POSITION_LABEL[p]}))},
-                {label:"Status",  val:filterStatus,set:setFilterStatus,opts:ALL_STATUSES.map(s=>({value:s,label:s.replace(/_/g," ")}))},
-                {label:"Payment", val:filterPayment,set:setFilterPayment,opts:ALL_PAYMENTS.map(p=>({value:p,label:p}))},
-                {label:"Type",    val:filterType, set:setFilterType,  opts:[{value:"primary",label:"Primary"},{value:"sub",label:"Sub"}]},
+                {label:"Division",val:filterDiv,  set:setFilterDiv, counts:cnt.div,  opts:ALL_DIVISIONS.map(d=>({value:d,label:DIVISION_LABEL[d]}))},
+                {label:"Position",val:filterPos,  set:setFilterPos, counts:cnt.pos,  opts:ALL_POSITIONS.map(p=>({value:p,label:POSITION_LABEL[p]}))},
+                {label:"Status",  val:filterStatus,set:setFilterStatus, counts:cnt.status,opts:ALL_STATUSES.map(s=>({value:s,label:s.replace(/_/g," ")}))},
+                {label:"Payment", val:filterPayment,set:setFilterPayment, counts:cnt.pay,opts:ALL_PAYMENTS.map(p=>({value:p,label:p}))},
+                {label:"Type",    val:filterType, set:setFilterType, counts:cnt.type,  opts:[{value:"primary",label:"Primary"},{value:"sub",label:"Sub"}]},
               ].map(f=>(
                 <div key={f.label} style={{ display:"flex",flexDirection:"column",gap:3 }}>
-                  <label style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#aaa",textTransform:"uppercase",letterSpacing:".07em" }}>{f.label}</label>
-                  <select value={f.val} onChange={e=>{f.set(e.target.value);setPage(1);}} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#F6F5F0",border:"1px solid #E8E6DF",borderRadius:6,padding:"5px 8px",color:"#333",outline:"none",minWidth:100 }}>
+                  <label style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".07em" }}>{f.label}</label>
+                  <select value={f.val} onChange={e=>{f.set(e.target.value);setPage(1);}} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#F6F5F0",border:"1px solid #E8E6DF",borderRadius:6,padding:"5px 8px",color:"#333",outline:"none",minWidth:100 }}>
                     <option value="">All</option>
-                    {f.opts.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}
+                    {f.opts.map(o=><option key={o.value} value={o.value}>{o.label} ({f.counts?.[o.value]||0})</option>)}
                   </select>
                 </div>
               ))}
               <div style={{ display:"flex",flexDirection:"column",gap:3 }}>
-                <label style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#aaa",textTransform:"uppercase",letterSpacing:".07em" }}>Warnings</label>
-                <button onClick={()=>setFilterWarn(w=>!w)} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:500,padding:"5px 10px",borderRadius:6,cursor:"pointer",background:filterWarn?"#FEF2F2":"#F6F5F0",color:filterWarn?"#991B1B":"#888",border:`1px solid ${filterWarn?"#FCA5A5":"#E8E6DF"}` }}>⚠ Only</button>
+                <label style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".07em" }}>Warnings</label>
+                <button onClick={()=>setFilterWarn(w=>!w)} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,fontWeight:500,padding:"5px 10px",borderRadius:6,cursor:"pointer",background:filterWarn?"#FEF2F2":"#F6F5F0",color:filterWarn?"#991B1B":"#888",border:`1px solid ${filterWarn?"#FCA5A5":"#E8E6DF"}` }}>⚠ Only</button>
               </div>
             </div>
 
             {/* #17 Filter breadcrumbs */}
             {activeFilters>0&&(
               <div style={{ display:"flex",gap:6,flexWrap:"wrap",marginTop:8 }}>
-                {filterDiv&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#EEF2FF",color:"#1a1a2e",padding:"2px 10px",borderRadius:99,display:"flex",alignItems:"center",gap:4 }}>Division: {DIVISION_LABEL[filterDiv]}<button onClick={()=>setFilterDiv("")} style={{ background:"none",border:"none",cursor:"pointer",padding:"0 0 0 4px",color:"#888",fontSize:12 }}>✕</button></span>}
-                {filterPos&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#EEF2FF",color:"#1a1a2e",padding:"2px 10px",borderRadius:99,display:"flex",alignItems:"center",gap:4 }}>Position: {POSITION_LABEL[filterPos]}<button onClick={()=>setFilterPos("")} style={{ background:"none",border:"none",cursor:"pointer",padding:"0 0 0 4px",color:"#888",fontSize:12 }}>✕</button></span>}
-                {filterStatus&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#EEF2FF",color:"#1a1a2e",padding:"2px 10px",borderRadius:99,display:"flex",alignItems:"center",gap:4 }}>Status: {filterStatus.replace(/_/g," ")}<button onClick={()=>setFilterStatus("")} style={{ background:"none",border:"none",cursor:"pointer",padding:"0 0 0 4px",color:"#888",fontSize:12 }}>✕</button></span>}
-                {filterPayment&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#EEF2FF",color:"#1a1a2e",padding:"2px 10px",borderRadius:99,display:"flex",alignItems:"center",gap:4 }}>Payment: {filterPayment}<button onClick={()=>setFilterPayment("")} style={{ background:"none",border:"none",cursor:"pointer",padding:"0 0 0 4px",color:"#888",fontSize:12 }}>✕</button></span>}
-                {filterWarn&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#FEF2F2",color:"#991B1B",padding:"2px 10px",borderRadius:99,display:"flex",alignItems:"center",gap:4 }}>Warnings only<button onClick={()=>setFilterWarn(false)} style={{ background:"none",border:"none",cursor:"pointer",padding:"0 0 0 4px",color:"#991B1B",fontSize:12 }}>✕</button></span>}
+                {filterDiv&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#EEF2FF",color:"#1a1a2e",padding:"2px 10px",borderRadius:99,display:"flex",alignItems:"center",gap:4 }}>Division: {DIVISION_LABEL[filterDiv]}<button onClick={()=>setFilterDiv("")} style={{ background:"none",border:"none",cursor:"pointer",padding:"0 0 0 4px",color:"#5B6270",fontSize:12 }}>✕</button></span>}
+                {filterPos&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#EEF2FF",color:"#1a1a2e",padding:"2px 10px",borderRadius:99,display:"flex",alignItems:"center",gap:4 }}>Position: {POSITION_LABEL[filterPos]}<button onClick={()=>setFilterPos("")} style={{ background:"none",border:"none",cursor:"pointer",padding:"0 0 0 4px",color:"#5B6270",fontSize:12 }}>✕</button></span>}
+                {filterStatus&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#EEF2FF",color:"#1a1a2e",padding:"2px 10px",borderRadius:99,display:"flex",alignItems:"center",gap:4 }}>Status: {filterStatus.replace(/_/g," ")}<button onClick={()=>setFilterStatus("")} style={{ background:"none",border:"none",cursor:"pointer",padding:"0 0 0 4px",color:"#5B6270",fontSize:12 }}>✕</button></span>}
+                {filterPayment&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#EEF2FF",color:"#1a1a2e",padding:"2px 10px",borderRadius:99,display:"flex",alignItems:"center",gap:4 }}>Payment: {filterPayment}<button onClick={()=>setFilterPayment("")} style={{ background:"none",border:"none",cursor:"pointer",padding:"0 0 0 4px",color:"#5B6270",fontSize:12 }}>✕</button></span>}
+                {filterWarn&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#FEF2F2",color:"#991B1B",padding:"2px 10px",borderRadius:99,display:"flex",alignItems:"center",gap:4 }}>Warnings only<button onClick={()=>setFilterWarn(false)} style={{ background:"none",border:"none",cursor:"pointer",padding:"0 0 0 4px",color:"#991B1B",fontSize:12 }}>✕</button></span>}
               </div>
             )}
           </div>
@@ -1786,23 +1889,25 @@ export default function Players() {
           {selectedIds.size>0&&(
             <div style={{ display:"flex",alignItems:"center",gap:10,padding:"9px 12px",marginBottom:8,background:"#EEF2FF",border:"1px solid #C7D2FE",borderRadius:8,flexWrap:"wrap" }}>
               <span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#1a1a2e",fontWeight:500 }}>{selectedIds.size} selected</span>
+              {selectedIds.size===paginated.length&&filtered.length>paginated.length&&<button onClick={()=>setSelectedIds(new Set(filtered.map(p=>p.id)))} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #C7D2FE",color:"#1a1a2e",padding:"3px 10px",borderRadius:5,cursor:"pointer" }}>Select all {filtered.length} that match</button>}
               <div style={{ display:"flex",gap:6 }}>
                 {["approved","draft_eligible","assigned","withdrawn"].map(st=>(
-                  <button key={st} onClick={()=>bulkUpdateStatus(st)} style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#1a1a2e",color:"#D4A017",border:"none",padding:"4px 10px",borderRadius:5,cursor:"pointer" }}>→ {st.replace(/_/g," ")}</button>
+                  <button key={st} onClick={()=>bulkUpdateStatus(st)} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#1a1a2e",color:"#D4A017",border:"none",padding:"4px 10px",borderRadius:5,cursor:"pointer" }}>→ {st.replace(/_/g," ")}</button>
                 ))}
-                <button onClick={()=>setShowEmail(true)} style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#E0F0FF",color:"#1A4F8A",border:"1px solid #93C5FD",padding:"4px 10px",borderRadius:5,cursor:"pointer" }}>📧 Email selected</button>
+                <button onClick={()=>setShowEmail(true)} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#E0F0FF",color:"#1A4F8A",border:"1px solid #93C5FD",padding:"4px 10px",borderRadius:5,cursor:"pointer" }}>📧 Email selected</button>
               </div>
-              <button onClick={()=>setSelectedIds(new Set())} style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"transparent",border:"1px solid #C7D2FE",color:"#666",padding:"4px 10px",borderRadius:5,cursor:"pointer",marginLeft:"auto" }}>✕ Clear</button>
+              <button onClick={()=>setSelectedIds(new Set())} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"transparent",border:"1px solid #C7D2FE",color:"#666",padding:"4px 10px",borderRadius:5,cursor:"pointer",marginLeft:"auto" }}>✕ Clear</button>
             </div>
           )}
 
           {/* Results */}
           <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8 }}>
-            <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#888" }}>
+            <span role="status" aria-live="polite" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270" }}>
               Showing <strong>{filtered.length?(page-1)*pageSize+1:0}–{Math.min(page*pageSize,filtered.length)}</strong> of <strong>{filtered.length}</strong> players
-              {filtered.length<players.length&&<span style={{ color:"#aaa" }}> · {players.length-filtered.length} hidden by {scope!=="all"?"scope/filters":"filters"}</span>}
+              {filtered.length<players.length&&<span style={{ color:"#5B6270" }}> · {players.length-filtered.length} hidden by {scope!=="all"?"scope/filters":"filters"}</span>}
             </span>
-            {selected&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa" }}>↑↓ navigate · Esc close</span>}
+            {(queueKey||funnel)&&filtered.length>0&&!selected&&<button onClick={()=>setSelected(filtered[0])} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#1a1a2e",color:"#D4A017",border:"none",padding:"4px 12px",borderRadius:6,cursor:"pointer" }}>Review next ({filtered.length} left) →</button>}
+            {selected&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270" }}>↑↓ navigate · Esc close</span>}
           </div>
 
           {/* Table */}
@@ -1812,17 +1917,17 @@ export default function Players() {
               <thead>
                 <tr>
                   <th style={TH} onClick={()=>{ if(paginated.length===selectedIds.size)setSelectedIds(new Set()); else setSelectedIds(new Set(paginated.map(p=>p.id))); }}>
-                    <input type="checkbox" checked={selectedIds.size===paginated.length&&paginated.length>0} readOnly style={{ cursor:"pointer" }}/>
+                    <input type="checkbox" aria-label="Select all players on this page" checked={selectedIds.size===paginated.length&&paginated.length>0} readOnly style={{ cursor:"pointer" }}/>
                   </th>
-                  {visibleCols.includes("player")&&<th style={TH} onClick={()=>handleSort("last_name")}>Player <SortIcon k="last_name"/></th>}
-                  {visibleCols.includes("division")&&<th style={TH} onClick={()=>handleSort("division_requested")}>Division <SortIcon k="division_requested"/></th>}
-                  {visibleCols.includes("position")&&<th style={TH} onClick={()=>handleSort("position")}>Position <SortIcon k="position"/></th>}
-                  {visibleCols.includes("tier")&&<th style={TH} onClick={()=>handleSort("skill_tier_reported")}>Tier <SortIcon k="skill_tier_reported"/></th>}
-                  {visibleCols.includes("score")&&<th style={{ ...TH,background:"rgba(26,26,46,.04)" }} onClick={()=>handleSort("score")}>Score <SortIcon k="score"/></th>}
-                  {visibleCols.includes("age")&&<th style={TH} onClick={()=>handleSort("age")}>Age <SortIcon k="age"/></th>}
+                  {visibleCols.includes("player")&&<th style={TH} onClick={()=>handleSort("last_name")} onKeyDown={e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); handleSort("last_name"); } }} tabIndex={0} aria-sort={sortKey==="last_name"?(sortDir==="asc"?"ascending":"descending"):"none"}>Player <SortIcon k="last_name"/></th>}
+                  {visibleCols.includes("division")&&<th style={TH} onClick={()=>handleSort("division_requested")} onKeyDown={e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); handleSort("division_requested"); } }} tabIndex={0} aria-sort={sortKey==="division_requested"?(sortDir==="asc"?"ascending":"descending"):"none"}>Division <SortIcon k="division_requested"/></th>}
+                  {visibleCols.includes("position")&&<th style={TH} onClick={()=>handleSort("position")} onKeyDown={e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); handleSort("position"); } }} tabIndex={0} aria-sort={sortKey==="position"?(sortDir==="asc"?"ascending":"descending"):"none"}>Position <SortIcon k="position"/></th>}
+                  {visibleCols.includes("tier")&&<th style={TH} onClick={()=>handleSort("skill_tier_reported")} onKeyDown={e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); handleSort("skill_tier_reported"); } }} tabIndex={0} aria-sort={sortKey==="skill_tier_reported"?(sortDir==="asc"?"ascending":"descending"):"none"}>Tier <SortIcon k="skill_tier_reported"/></th>}
+                  {visibleCols.includes("score")&&<th style={{ ...TH,background:"rgba(26,26,46,.04)" }} onClick={()=>handleSort("score")} onKeyDown={e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); handleSort("score"); } }} tabIndex={0} aria-sort={sortKey==="score"?(sortDir==="asc"?"ascending":"descending"):"none"}>Score <SortIcon k="score"/></th>}
+                  {visibleCols.includes("age")&&<th style={TH} onClick={()=>handleSort("age")} onKeyDown={e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); handleSort("age"); } }} tabIndex={0} aria-sort={sortKey==="age"?(sortDir==="asc"?"ascending":"descending"):"none"}>Age <SortIcon k="age"/></th>}
                   {visibleCols.includes("type")&&<th style={TH}>Type</th>}
-                  {visibleCols.includes("payment")&&<th style={TH} onClick={()=>handleSort("payment_status")}>Payment <SortIcon k="payment_status"/></th>}
-                  {visibleCols.includes("status")&&<th style={TH} onClick={()=>handleSort("status")}>Status <SortIcon k="status"/></th>}
+                  {visibleCols.includes("payment")&&<th style={TH} onClick={()=>handleSort("payment_status")} onKeyDown={e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); handleSort("payment_status"); } }} tabIndex={0} aria-sort={sortKey==="payment_status"?(sortDir==="asc"?"ascending":"descending"):"none"}>Payment <SortIcon k="payment_status"/></th>}
+                  {visibleCols.includes("status")&&<th style={TH} onClick={()=>handleSort("status")} onKeyDown={e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); handleSort("status"); } }} tabIndex={0} aria-sort={sortKey==="status"?(sortDir==="asc"?"ascending":"descending"):"none"}>Status <SortIcon k="status"/></th>}
                   <th style={TH}/>
                 </tr>
               </thead>
@@ -1834,7 +1939,7 @@ export default function Players() {
                     <p style={{ fontFamily:"'Fraunces',serif",fontSize:17,fontWeight:700,color:"#1a1a2e",margin:"0 0 6px" }}>
                       {activeFilters||search?"No players match these filters":"No players registered yet"}
                     </p>
-                    <p style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#aaa",margin:"0 0 16px" }}>
+                    <p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270",margin:"0 0 16px" }}>
                       {activeFilters||search?"Try adjusting your filters or search.":"Sync from WPForms to load registrations — check Settings for the Form ID."}
                     </p>
                     {(activeFilters||search)?<button onClick={clearFilters} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#1a1a2e",color:"#D4A017",border:"none",padding:"8px 20px",borderRadius:8,cursor:"pointer" }}>Clear filters</button>
@@ -1845,7 +1950,7 @@ export default function Players() {
                 {!loading&&paginated.map(p=>{
                   const tier=p.skill_tier_assigned||p.skill_tier_reported;
                   const tc=TIER_COLOR(tier);
-                  const dc=DIVISION_COLOR[p.division_requested]||{};
+                  const dc=divColor(p.division_requested);
                   const pc=p.position?POSITION_COLOR[p.position]:null;
                   const payc=PAYMENT_COLOR[p.payment_status]||{};
                   const sc=STATUS_COLOR[p.status]||{};
@@ -1865,19 +1970,20 @@ export default function Players() {
                         cursor:"pointer",transition:"background .1s" }}>
 
                       <td style={TD} onClick={e=>{ e.stopPropagation(); setSelectedIds(prev=>{const n=new Set(prev);n.has(p.id)?n.delete(p.id):n.add(p.id);return n;}); }}>
-                        <input type="checkbox" checked={isChecked} onChange={()=>{}} style={{ cursor:"pointer" }}/>
+                        <input type="checkbox" aria-label={`Select ${p.first_name} ${p.last_name}`} checked={isChecked} onChange={()=>{}} style={{ cursor:"pointer" }}/>
                       </td>
 
                       {visibleCols.includes("player")&&<td style={TD}>
                         <div style={{ display:"flex",alignItems:"center",gap:8 }}>
-                          <div style={{ width:24,height:24,borderRadius:"50%",background:isSelected?"#1a1a2e":"#2D2D44",color:"#D4A017",display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"'DM Mono',monospace",fontSize:9,fontWeight:500,flexShrink:0 }}>
+                          <div style={{ width:24,height:24,borderRadius:"50%",background:isSelected?"#1a1a2e":"#2D2D44",color:"#D4A017",display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:500,flexShrink:0 }}>
                             {p.first_name[0]}{p.last_name[0]}
                           </div>
                           <div>
                             <div style={{ fontFamily:"'Fraunces',serif",fontSize:13,fontWeight:600,color:"#1a1a2e",display:"flex",alignItems:"center",gap:4,whiteSpace:"nowrap" }}>
                               {p.first_name} {p.last_name}
-                              {p.sandbagging_flag&&<span style={{ fontSize:9,color:"#EF4444" }}>⚠</span>}
-                              {p.skill_tier_assigned&&<span style={{ fontSize:9,color:"#9333EA" }}>✎</span>}
+                              {isWarn(p)&&<span role="img" aria-label={`Warning: ${warnReasons(p).join(", ")}`} title={warnReasons(p).join(" · ")} style={{ fontSize:12,color:"#B91C1C" }}>⚠</span>}
+                              {p.registered_this_season!==false&&p.payment_status==="pending"&&<span role="img" aria-label="Payment pending" title="Payment pending" style={{ fontSize:12,fontWeight:700,color:"#92400E" }}>$</span>}
+                              {p.skill_tier_assigned&&<span style={{ fontSize:11,color:"#9333EA" }}>✎</span>}
                               {/* #7 returning badge */}
                               <ReturningBadge seasons={p.returning_seasons}/>
                               {/* #21 history indicator */}
@@ -1885,20 +1991,21 @@ export default function Players() {
                               {/* #6 copy email on hover */}
                               {hoveredRow===p.id&&<CopyBtn value={p.email} label="email"/>}
                             </div>
-                            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#bbb",marginTop:1 }}>{p.email}</div>
+                            <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",marginTop:1 }}>{p.email}</div>
+                            {/historical import/i.test(p.notes||"")&&<span title="This record was created by the historical import, not by a registration form. Check it is a real 2027 registration." style={{ display:"inline-block",marginTop:2,fontFamily:"'DM Mono',monospace",fontSize:11,background:"#EDE9FE",color:"#4C1D95",padding:"0 6px",borderRadius:4 }}>Imported record</span>}
                             {/* #6 notes indicator */}
-                            {p.notes&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:9,color:"#9333EA",marginTop:1 }}>📝 {p.notes.slice(0,30)}{p.notes.length>30?"…":""}</div>}
+                            {p.notes&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#9333EA",marginTop:1 }}>📝 {p.notes.slice(0,30)}{p.notes.length>30?"…":""}</div>}
                           </div>
                         </div>
                       </td>}
 
                       {visibleCols.includes("division")&&<td style={TD}>
-                        {dc.bg?<Pill {...dc} small>{DIVISION_LABEL[p.division_requested]||"—"}</Pill>:<span style={{ color:"#ccc",fontSize:12 }}>—</span>}
-                        {ageWarning&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:8,color:"#991B1B",marginTop:2 }}>⚠ Age {p.age} — 45A requires 45+</div>}
+                        {dc.bg?<Pill {...dc} small>{DIVISION_LABEL[p.division_requested]||"—"}</Pill>:<span style={{ color:"#5B6270",fontSize:12 }}>—</span>}
+                        {ageWarning&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#991B1B",marginTop:2 }}>⚠ Age {p.age} — 45A requires 45+</div>}
                       </td>}
 
                       {visibleCols.includes("position")&&<td style={TD}>
-                        {pc?<Pill {...pc} small>{POSITION_LABEL[p.position]}</Pill>:<span style={{ color:"#ccc",fontSize:12 }}>—</span>}
+                        {pc?<Pill {...pc} small>{POSITION_LABEL[p.position]}</Pill>:<span style={{ color:"#5B6270",fontSize:12 }}>—</span>}
                       </td>}
 
                       {/* #15 inline tier edit */}
@@ -1907,17 +2014,17 @@ export default function Players() {
                           <div style={{ position:"relative" }} onClick={e=>e.stopPropagation()}>
                             <div style={{ position:"absolute",top:"100%",left:0,zIndex:100,background:"#fff",border:"1px solid #E8E6DF",borderRadius:10,padding:"10px",boxShadow:"0 8px 24px rgba(0,0,0,.12)",minWidth:180 }}>
                               <TierScale value={tier} onChange={(t)=>saveInlineTier(p,t)}/>
-                              <button onClick={()=>setInlineTierRow(null)} style={{ fontFamily:"'DM Mono',monospace",fontSize:10,background:"#F6F5F0",border:"1px solid #E8E6DF",color:"#888",padding:"4px 10px",borderRadius:5,cursor:"pointer",marginTop:8,width:"100%" }}>Cancel</button>
+                              <button onClick={()=>setInlineTierRow(null)} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#F6F5F0",border:"1px solid #E8E6DF",color:"#5B6270",padding:"4px 10px",borderRadius:5,cursor:"pointer",marginTop:8,width:"100%" }}>Cancel</button>
                             </div>
                           </div>
                         ):null}
                         <div style={{ display:"flex",flexDirection:"column",gap:2 }}>
                           <div style={{ display:"flex",alignItems:"center",gap:4 }}>
-                            <Pill {...tc} small>{tier||"—"}</Pill>
+                            <span title={`Tier ${tier||"none"}. Self-reported: ${p.skill_tier_reported||"none"}${p.skill_tier_assigned?`. Committee override: ${p.skill_tier_assigned}`:""}. A is the highest skill, R the lowest.`}><Pill {...tc} small>{tier||"—"}</Pill></span>
                             {/* #27 always-visible edit hint */}
-                            <span style={{ fontFamily:"'DM Mono',monospace",fontSize:8,color:hoveredRow===p.id?"#1a1a2e":"#ddd",cursor:"pointer",transition:"color .15s" }} title="Click to override tier">✎</span>
+                            <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:hoveredRow===p.id?"#1a1a2e":"#5B6270",cursor:"pointer",transition:"color .15s" }} title="Click to override tier">✎</span>
                           </div>
-                          {p.skill_tier_assigned&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:8,color:"#9333EA" }}>was {p.skill_tier_reported}</span>}
+                          {p.skill_tier_assigned&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#9333EA" }}>was {p.skill_tier_reported}</span>}
                         </div>
                       </td>}
 
@@ -1925,30 +2032,30 @@ export default function Players() {
                       {visibleCols.includes("score")&&<td style={{ ...TD,background:"rgba(26,26,46,.02)" }}>
                         <div style={{ display:"flex",flexDirection:"column",gap:3 }}>
                           <ScoreBar score={score} min={scoreRange.min} max={scoreRange.max}/>
-                          {(p.committee_score_adjustment||0)!==0&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:8,color:p.committee_score_adjustment>0?"#166534":"#991B1B" }}>{p.committee_score_adjustment>0?"+":""}{p.committee_score_adjustment} adj</span>}
-                          <button style={{ fontFamily:"'DM Mono',monospace",fontSize:8,background:"transparent",border:`1px solid ${hoveredRow===p.id?"#D1D5DB":"transparent"}`,color:hoveredRow===p.id?"#6B7280":"transparent",padding:"1px 6px",borderRadius:3,cursor:"pointer",transition:"all .15s" }}
+                          {(p.committee_score_adjustment||0)!==0&&<span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:p.committee_score_adjustment>0?"#166534":"#991B1B" }}>{p.committee_score_adjustment>0?"+":""}{p.committee_score_adjustment} adj</span>}
+                          <button style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"transparent",border:`1px solid ${hoveredRow===p.id?"#D1D5DB":"transparent"}`,color:hoveredRow===p.id?"#6B7280":"transparent",padding:"1px 6px",borderRadius:3,cursor:"pointer",transition:"all .15s" }}
                             onClick={e=>{e.stopPropagation();setEditingAdj(p);}} title="Adjust draft score">✏ adjust</button>
                         </div>
                       </td>}
 
                       {/* #9 age with eligibility */}
                       {visibleCols.includes("age")&&<td style={TD}>
-                        <span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:ageWarning?"#991B1B":"#555",fontWeight:ageWarning?600:400 }}>{p.age||"—"}</span>
+                        <span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:ageWarning?"#991B1B":(!p.age&&p.registered_this_season!==false)?"#92400E":"#555",fontWeight:ageWarning?600:400 }}>{p.age||(p.registered_this_season!==false?"missing":"—")}</span>
                       </td>}
 
                       {visibleCols.includes("type")&&<td style={TD}>
-                        {p.player_type==="sub"?<Pill bg="#EDE9FE" color="#4C1D95" small>Sub</Pill>:<span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa" }}>Primary</span>}
+                        {p.player_type==="sub"?<Pill bg="#EDE9FE" color="#4C1D95" small>Sub</Pill>:<span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270" }}>Primary</span>}
                       </td>}
 
                       {/* #18 payment with hierarchy */}
                       {visibleCols.includes("payment")&&<td style={TD}>
                         {p.registered_this_season===false
                           ? <span title={p.last_played_year?`Played and paid in ${p.last_played_year}. ${CURRENT_YEAR} registration not open or not yet submitted.`:"Not registered for this season"}
-                              style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:p.last_played_year?"#4B5563":"#9CA3AF",background:"#F3F4F6",padding:"2px 8px",borderRadius:99,whiteSpace:"nowrap" }}>
+                              style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:p.last_played_year?"#4B5563":"#5B6270",background:"#F3F4F6",padding:"2px 8px",borderRadius:99,whiteSpace:"nowrap" }}>
                               {p.last_played_year?`✓ Paid ’${String(p.last_played_year).slice(-2)}`:"—"}
                             </span>
                           : <Pill {...payc} small>{p.payment_status||"—"}</Pill>}
-                        {p.comms?.some(c=>c.toLowerCase().includes("payment"))&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:8,color:"#aaa",marginTop:2 }}>reminded</div>}
+                        {p.comms?.some(c=>c.toLowerCase().includes("payment"))&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",marginTop:2 }}>reminded</div>}
                       </td>}
 
                       {visibleCols.includes("status")&&<td style={TD}>
@@ -1956,7 +2063,7 @@ export default function Players() {
                       </td>}
 
                       {/* Row arrow on hover */}
-                      <td style={{ ...TD,width:20,color:"#ccc",fontSize:11,textAlign:"right",opacity:hoveredRow===p.id?1:0,transition:"opacity .15s" }}>→</td>
+                      <td style={{ ...TD,width:90,textAlign:"right",whiteSpace:"nowrap" }}><span className="p-ract"><a href={`mailto:${p.email}`} onClick={e=>e.stopPropagation()} title="Email this player" aria-label={`Email ${p.first_name} ${p.last_name}`}>✉</a>{p.registered_this_season!==false&&<button onClick={e=>{ e.stopPropagation(); setRemoving(p); }} title="Remove from 2027 (you can undo)" aria-label={`Remove ${p.first_name} ${p.last_name}`}>🗑</button>}<span aria-hidden="true" style={{ color:"#5B6270" }}>→</span></span></td>
                     </tr>
                   );
                 })}
@@ -1971,10 +2078,10 @@ export default function Players() {
             for(let i=1;i<=totalPages;i++){ if(i===1||i===totalPages||Math.abs(i-page)<=1) add(i); else if(nums[nums.length-1]!=="…") add("…"); }
             return (
             <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"8px 4px",gap:12,flexWrap:"wrap" }}>
-              <label style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#888",display:"flex",alignItems:"center",gap:6 }}>
+              <label style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270",display:"flex",alignItems:"center",gap:6 }}>
                 Rows per page
                 <select value={pageSize} onChange={e=>{setPageSize(Number(e.target.value));setPage(1);}}
-                  style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#F6F5F0",border:"1px solid #E8E6DF",borderRadius:6,padding:"4px 6px" }}>
+                  style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#F6F5F0",border:"1px solid #E8E6DF",borderRadius:6,padding:"4px 6px" }}>
                   {[25,50,100,250].map(n=><option key={n} value={n}>{n}</option>)}
                 </select>
               </label>
@@ -1982,7 +2089,7 @@ export default function Players() {
                 <button style={{ ...pageBtn,opacity:page===1?0.4:1 }} disabled={page===1} onClick={()=>setPage(1)} aria-label="First page">«</button>
                 <button style={{ ...pageBtn,opacity:page===1?0.4:1 }} disabled={page===1} onClick={()=>setPage(p=>p-1)}>← Prev</button>
                 {nums.map((n,i)=> n==="…"
-                  ? <span key={"e"+i} style={{ color:"#aaa",padding:"0 4px" }}>…</span>
+                  ? <span key={"e"+i} style={{ color:"#5B6270",padding:"0 4px" }}>…</span>
                   : <button key={n} aria-current={n===page?"page":undefined} onClick={()=>setPage(n)}
                       style={{ ...pageBtn,padding:"6px 10px",background:n===page?"#1a1a2e":"#fff",color:n===page?"#D4A017":"#555" }}>{n}</button>)}
                 <button style={{ ...pageBtn,opacity:page===totalPages?0.4:1 }} disabled={page===totalPages} onClick={()=>setPage(p=>p+1)}>Next →</button>
@@ -1998,18 +2105,18 @@ export default function Players() {
           <div className="p-detail-panel" style={{ width:440,minWidth:320,maxWidth:"40vw",borderLeft:"1px solid #E8E6DF",background:"#fff",height:"100%",overflowY:"auto",flexShrink:0,display:"flex",flexDirection:"column" }}>
             {/* Prev/Next navigator — so you can move between players without closing */}
             <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between",padding:"6px 12px",background:"#FAFAF8",borderBottom:"1px solid #F0EEE8",flexShrink:0 }}>
-              <span style={{ fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa" }}>
+              <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270" }}>
                 {filtered.findIndex(p=>p.id===selected.id)+1} of {filtered.length}
               </span>
               <div style={{ display:"flex",gap:4 }}>
                 <button
                   disabled={filtered.findIndex(p=>p.id===selected.id)===0}
                   onClick={()=>{ const idx=filtered.findIndex(p=>p.id===selected.id); if(idx>0)setSelected(filtered[idx-1]); }}
-                  style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#fff",border:"1px solid #E8E6DF",color:"#555",padding:"3px 10px",borderRadius:6,cursor:"pointer",opacity:filtered.findIndex(p=>p.id===selected.id)===0?0.35:1 }}>↑ Prev</button>
+                  style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#555",padding:"3px 10px",borderRadius:6,cursor:"pointer",opacity:filtered.findIndex(p=>p.id===selected.id)===0?0.35:1 }}>↑ Prev</button>
                 <button
                   disabled={filtered.findIndex(p=>p.id===selected.id)===filtered.length-1}
                   onClick={()=>{ const idx=filtered.findIndex(p=>p.id===selected.id); if(idx<filtered.length-1)setSelected(filtered[idx+1]); }}
-                  style={{ fontFamily:"'DM Mono',monospace",fontSize:11,background:"#fff",border:"1px solid #E8E6DF",color:"#555",padding:"3px 10px",borderRadius:6,cursor:"pointer",opacity:filtered.findIndex(p=>p.id===selected.id)===filtered.length-1?0.35:1 }}>↓ Next</button>
+                  style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#555",padding:"3px 10px",borderRadius:6,cursor:"pointer",opacity:filtered.findIndex(p=>p.id===selected.id)===filtered.length-1?0.35:1 }}>↓ Next</button>
               </div>
             </div>
             <PlayerDrawer player={selected} onClose={()=>setSelected(null)} onSave={handleSave} allPlayers={players} onRemove={setRemoving}/>
@@ -2026,15 +2133,15 @@ export default function Players() {
         <div style={{ position:"fixed",bottom:70,right:24,display:"flex",alignItems:"center",gap:10,
           background:"#1a1a2e",borderRadius:99,padding:"8px 16px",
           boxShadow:"0 8px 24px rgba(0,0,0,.2)",zIndex:1000,animation:"slideUp .25s ease" }}>
-          <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"rgba(212,160,23,.7)" }}>Change made</span>
-          <button onClick={handleUndo} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:500,background:"#D4A017",color:"#1a1a2e",border:"none",padding:"3px 12px",borderRadius:99,cursor:"pointer" }}>↩ Undo (Ctrl+Z)</button>
+          <span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"rgba(212,160,23,.7)" }}>Change made</span>
+          <button onClick={handleUndo} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,fontWeight:500,background:"#D4A017",color:"#1a1a2e",border:"none",padding:"3px 12px",borderRadius:99,cursor:"pointer" }}>↩ Undo (Ctrl+Z)</button>
         </div>
       )}
 
       {removedUndo&&(
         <div style={{ position:"fixed",bottom:70,right:24,display:"flex",alignItems:"center",gap:10,background:"#1a1a2e",borderRadius:99,padding:"8px 16px",boxShadow:"0 8px 24px rgba(0,0,0,.2)",zIndex:2000 }}>
-          <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"rgba(212,160,23,.85)" }}>{removedUndo.name} removed</span>
-          <button onClick={undoRemove} style={{ fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:500,background:"#D4A017",color:"#1a1a2e",border:"none",padding:"3px 12px",borderRadius:99,cursor:"pointer" }}>↩ Undo</button>
+          <span style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"rgba(212,160,23,.85)" }}>{removedUndo.name} removed</span>
+          <button onClick={undoRemove} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,fontWeight:500,background:"#D4A017",color:"#1a1a2e",border:"none",padding:"3px 12px",borderRadius:99,cursor:"pointer" }}>↩ Undo</button>
         </div>
       )}
 
@@ -2052,8 +2159,8 @@ export default function Players() {
   );
 }
 
-const TH = { fontFamily:"'DM Mono',monospace",fontSize:10,color:"#888",textTransform:"uppercase",letterSpacing:".07em",padding:"7px 12px",textAlign:"left",borderBottom:"1px solid #E8E6DF",cursor:"pointer",userSelect:"none",whiteSpace:"nowrap",background:"#FAFAF8",position:"sticky",top:0,zIndex:10 };
+const TH = { fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".07em",padding:"7px 12px",textAlign:"left",borderBottom:"1px solid #E8E6DF",cursor:"pointer",userSelect:"none",whiteSpace:"nowrap",background:"#FAFAF8",position:"sticky",top:0,zIndex:10 };
 const TD = { padding:"7px 12px",verticalAlign:"middle",borderBottom:"1px solid #F3F2ED" };
-const fL = { fontFamily:"'DM Mono',monospace",fontSize:10,color:"#aaa",textTransform:"uppercase",letterSpacing:".07em",display:"block",marginBottom:5 };
+const fL = { fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".07em",display:"block",marginBottom:5 };
 const inputS = { fontFamily:"'DM Mono',monospace",fontSize:12,width:"100%",background:"#F6F5F0",border:"1px solid #E8E6DF",borderRadius:6,padding:"7px 10px",color:"#333",outline:"none" };
-const pageBtn = { fontFamily:"'DM Mono',monospace",fontSize:11,background:"#fff",border:"1px solid #E8E6DF",color:"#555",padding:"6px 14px",borderRadius:8,cursor:"pointer" };
+const pageBtn = { fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#555",padding:"6px 14px",borderRadius:8,cursor:"pointer" };
