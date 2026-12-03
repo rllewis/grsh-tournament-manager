@@ -505,3 +505,110 @@ export function lockBlock(playerId, toTeamId, teams, locks) {
   if (!cur || cur.id === toTeamId) return null;
   return `Locked to ${cur.name}. Unlock the player first.`;
 }
+
+
+// ───────────────────────── v6: Rosters UX pass (pure helpers) ─────────────────────────
+
+/** Spread as text: a dash until at least one team has players, so an empty board never reads as "perfectly even". */
+export function spreadText(stats) {
+  return stats.rows.some((r) => r.raw !== null) ? spreadOf(stats).toFixed(1) : "–";
+}
+
+/** How many teams sit in each balance band. Teams with no players are left out. */
+export function bandCounts(stats, th) {
+  const c = { balanced: 0, review: 0, rebalance: 0, total: 0 };
+  stats.rows.forEach((r) => { const b = bandOf(r.parity, th); if (b !== "none") { c[b]++; c.total++; } });
+  return c;
+}
+
+/**
+ * Is there enough supply to fill the planned teams? Uses the players already in this division (pool + teams).
+ * Returns null when no team count is known yet. Nothing here reads anything outside the payload.
+ */
+export function supplyCheck({ pool, teams, cfg, planned }) {
+  const all = [...(pool || []), ...(teams || []).flatMap((t) => t.players)];
+  const n = (teams || []).length || planned || 0;
+  if (!n) return null;
+  const per = cfg.min_roster || 0, need = n * per;
+  const paid = all.filter((p) => p.payment_status === "paid").length;
+  const goalies = all.filter((p) => effPos(p) === "goaltender").length;
+  const goalieNeed = n * Math.max(1, cfg.goalie_min || 1);
+  const short = Math.max(0, need - all.length), goalieShort = Math.max(0, goalieNeed - goalies);
+  if (!all.length) return { n, per, need, have: 0, paid: 0, short: need, goalies: 0, goalieNeed, goalieShort: goalieNeed, tone: "info", text: "No players are registered in this division yet." };
+  const text = `${all.length} registered (${paid} paid) for ${n} team${n === 1 ? "" : "s"} × ${per} = ${need} needed${short ? ` · ${short} short` : " · enough to fill them"} · goalies ${goalies} of ${goalieNeed} needed`;
+  return { n, per, need, have: all.length, paid, short, goalies, goalieNeed, goalieShort, tone: short || goalieShort ? "warn" : "ok", text };
+}
+
+/** The publish checklist as one number: how many checks are green. */
+export function readiness(gate) {
+  const g = gate || [];
+  const ok = g.filter((x) => x.level === "ok").length, fail = g.filter((x) => x.level === "fail").length, warn = g.filter((x) => x.level === "warn").length;
+  return { ok, fail, warn, total: g.length, pct: g.length ? Math.round((ok / g.length) * 100) : 0 };
+}
+
+/** Does a player match the pool filters? f = { pos: [positions], unpaid: bool, q: text }. Empty filters match everyone. */
+export function playerMatches(p, f) {
+  const pos = f.pos || [], q = (f.q || "").trim().toLowerCase();
+  if (pos.length && !pos.includes(effPos(p))) return false;
+  if (f.unpaid && p.payment_status === "paid") return false;
+  if (q && !`${p.first_name} ${p.last_name}`.toLowerCase().includes(q) && !tierOf(p).toLowerCase().includes(q)) return false;
+  return true;
+}
+export const hasFilter = (f) => !!(((f && f.pos) || []).length || (f && f.unpaid) || ((f && f.q) || "").trim());
+
+/** Team codes that do not depend on colour (T1, T2…). */
+export const teamCode = (i) => `T${i + 1}`;
+
+/**
+ * Fairness lens: for one dragged player, what every open team's spread and goalie cover would be if they landed there.
+ * Returns { byTeam: {teamId: {spreadBefore, spreadAfter, delta, goaliesAfter, same, needsGoalie}}, best }.
+ * `best` is only set when the drop improves things (or fills a goalie hole for a goalie); never for the team they are already on.
+ */
+export function dropPreview(teams, player, MAX = 32, cfg = {}) {
+  const cur = spreadOf(teamStats(teams, MAX));
+  const gMin = Math.max(1, cfg.goalie_min || 1), isG = effPos(player) === "goaltender";
+  const byTeam = {};
+  teams.forEach((t) => {
+    if (t.locked) return;
+    const moved = teams.map((x) => ({ ...x, players: x.id === t.id ? [...x.players.filter((p) => p.id !== player.id), player] : x.players.filter((p) => p.id !== player.id) }));
+    const s = teamStats(moved, MAX), row = s.rows.find((r) => r.id === t.id);
+    const had = t.players.filter((p) => effPos(p) === "goaltender").length;
+    byTeam[t.id] = { spreadBefore: cur, spreadAfter: spreadOf(s), delta: cur - spreadOf(s), goaliesAfter: row ? row.goalies : 0, same: t.players.some((p) => p.id === player.id), needsGoalie: isG && had < gMin };
+  });
+  const ids = Object.keys(byTeam).map(Number).filter((id) => !byTeam[id].same);
+  ids.sort((a, b) => (byTeam[b].needsGoalie - byTeam[a].needsGoalie) || (byTeam[a].spreadAfter - byTeam[b].spreadAfter) || a - b);
+  const top = ids.length ? ids[0] : null;
+  const best = top !== null && (byTeam[top].needsGoalie || byTeam[top].delta > 0.05) ? top : null;
+  return { byTeam, best };
+}
+
+/** One plain sentence for why Auto-balance proposes a move. m = { player, from, to } (team ids, null = pool). */
+export function explainMove(m, teams, cfg = {}, MAX = 32) {
+  const st = teamStats(teams, MAX), row = (id) => st.rows.find((r) => r.id === id);
+  const nm = (id) => (id === null ? "the pool" : (teams.find((t) => t.id === id) || {}).name || "a team");
+  const p = m.player, pos = effPos(p), sc = scoreOf(p), div = st.divRaw;
+  if (m.to === null) return "Goes back to the pool so the other teams can fill evenly.";
+  const to = teams.find((t) => t.id === m.to), toRow = row(m.to), fromRow = m.from === null ? null : row(m.from);
+  const reasons = [];
+  if (pos === "goaltender" && to && to.players.filter((x) => effPos(x) === "goaltender").length < Math.max(1, cfg.goalie_min || 1)) reasons.push(`${nm(m.to)} has no goalie yet`);
+  if (div !== null && toRow && toRow.raw !== null) {
+    if (toRow.raw < div - 0.3 && sc >= div) reasons.push(`${nm(m.to)} averages ${toRow.raw.toFixed(1)}, below the division's ${div.toFixed(1)}, and a ${sc.toFixed(1)} adds strength`);
+    else if (toRow.raw > div + 0.3 && sc < div) reasons.push(`${nm(m.to)} averages ${toRow.raw.toFixed(1)}, above the division's ${div.toFixed(1)}, and a ${sc.toFixed(1)} evens it out`);
+  }
+  if (div !== null && fromRow && fromRow.raw !== null && fromRow.raw > div + 0.3 && !reasons.length) reasons.push(`${nm(m.from)} was above the division average`);
+  if (!reasons.length) reasons.push(m.from === null ? `Fills an open spot on ${nm(m.to)}` : "Evens out team sizes and strength");
+  return reasons.slice(0, 2).join("; ") + ".";
+}
+
+/** Tabs to show: hides divisions that only take whole teams (nothing to draft) unless they have draft data or are open. */
+export function visibleDivisions(divs, current) {
+  const list = divs || [];
+  const shown = list.filter((d) => d.format !== "teams" || d.total > 0 || d.teams > 0 || d.key === current);
+  return { shown, hidden: list.filter((d) => !shown.includes(d)) };
+}
+
+/** Plain-language approval status per team: who approved while the rosters were as they are now, and who approved before a later change. */
+export function approvalRows(review, teams) {
+  const fresh = (review && review.approvals) || {}, stale = (review && review.stale) || {};
+  return teams.map((t) => ({ team: t, fresh: fresh[t.id] || [], stale: stale[t.id] || [] }));
+}
