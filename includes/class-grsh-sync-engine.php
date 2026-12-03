@@ -481,7 +481,7 @@ class GRSH_Sync_Engine {
             'season'          => self::SEASON,
             'total_entries'   => $total_entries,
             'total_imported'  => $total_imported,
-            'unsynced'        => max( 0, $total_entries - $total_imported ),
+            'unsynced'        => $this->count_unsynced_wpforms_entries(),
             'unpaid'          => $unpaid,
             'subs'            => $subs,
             'warnings'        => $warnings,
@@ -847,7 +847,49 @@ class GRSH_Sync_Engine {
                  ON r.wpforms_entry_id = e.entry_id
              WHERE e.form_id = %d
                AND r.id IS NULL
+               {$this->live_entry_clause( 'e' )}
              ORDER BY e.entry_id ASC",
+            self::FORM_ID
+        ) );
+    }
+
+    /**
+     * SQL that leaves out entries deleted in WPForms. WPForms moves a deleted entry to Trash
+     * (status = 'trash') and keeps the row, so a plain COUNT or SELECT would still see it.
+     * Falls back to no filter when this WPForms version has no status column.
+     */
+    private function live_entry_clause( string $alias ): string {
+        global $wpdb;
+        static $has_status = null;
+        if ( $has_status === null ) {
+            $has_status = (bool) $wpdb->get_var( $wpdb->prepare(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = 'status'",
+                DB_NAME, "{$wpdb->prefix}wpforms_entries"
+            ) );
+        }
+        return $has_status ? "AND ( {$alias}.status IS NULL OR {$alias}.status NOT IN ( 'trash', 'spam' ) )" : '';
+    }
+
+    /**
+     * Entries still waiting to be imported: not deleted in WPForms, not already imported,
+     * and not one an admin removed on purpose (those would be skipped by the import).
+     */
+    private function count_unsynced_wpforms_entries(): int {
+        global $wpdb;
+
+        return (int) $wpdb->get_var( $wpdb->prepare(
+            "SELECT COUNT(*)
+             FROM {$wpdb->prefix}wpforms_entries e
+             LEFT JOIN {$wpdb->prefix}grsh_registrations r
+                 ON r.wpforms_entry_id = e.entry_id
+             WHERE e.form_id = %d
+               AND r.id IS NULL
+               {$this->live_entry_clause( 'e' )}
+               AND NOT EXISTS (
+                   SELECT 1 FROM {$wpdb->prefix}grsh_audit_logs t
+                   WHERE t.action = 'alternate_removed_tombstone' AND t.object_id = e.entry_id
+               )",
             self::FORM_ID
         ) );
     }
@@ -871,7 +913,7 @@ class GRSH_Sync_Engine {
         global $wpdb;
 
         return (int) $wpdb->get_var( $wpdb->prepare(
-            "SELECT COUNT(*) FROM {$wpdb->prefix}wpforms_entries WHERE form_id = %d",
+            "SELECT COUNT(*) FROM {$wpdb->prefix}wpforms_entries e WHERE e.form_id = %d {$this->live_entry_clause( 'e' )}",
             self::FORM_ID
         ) );
     }
