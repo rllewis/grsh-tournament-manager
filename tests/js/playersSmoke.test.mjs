@@ -122,13 +122,21 @@ const setVal = async (el, v) => {
 const openRow = async (re) => { const r = [...document.querySelectorAll("tr.prow")].find((x) => re.test(x.textContent)); if (r) { await click(r); await flush(); } return !!r; };
 const fixer = () => document.querySelector('[data-testid="fill-missing-info"]');
 if (await openRow(/Breslin/)) {
-  t("a sub with no position is not asked for one", () => assert(!fixer(), "sub should not get a fill-in box"));
+  t("a sub with only a blank position gets just an optional position field", () => {
+    assert(fixer(), "no box for sub position");
+    assert(fixer().querySelector('select[aria-label="Position"]'), "no position select");
+    assert(!fixer().querySelector('input[aria-label="Age"]') && !fixer().querySelector('select[aria-label="Division"]'), "asked for fields that are filled");
+    assert(/optional/i.test(fixer().textContent), "not marked optional");
+  });
+}
+if (await openRow(/Kowalski/)) {
+  t("a complete primary player gets no box", () => assert(!fixer(), "box shown for complete player"));
 }
 if (await openRow(/Buchanan/)) {
   t("a player with no age gets the fill-in box", () => assert(fixer(), "no fill-in box"));
   const saveBtn = () => [...fixer().querySelectorAll("button")].find((x) => /^Save$/.test(x.textContent));
   t("Save is disabled until something is entered", () => assert(saveBtn() && saveBtn().disabled, "Save should be disabled"));
-  t("a sub is not offered a position", () => assert(!fixer().querySelector('select[aria-label="Position"]'), "position offered to a sub"));
+  t("a sub can still be given a position (optional)", () => assert(fixer().querySelector('select[aria-label="Position"]'), "no position select for sub"));
   const ageInp = fixer() && fixer().querySelector('input[aria-label="Age"]');
   t("age field is offered", () => assert(ageInp, "no age input"));
   if (ageInp) {
@@ -138,7 +146,14 @@ if (await openRow(/Buchanan/)) {
     t("a valid age enables Save", () => assert(!saveBtn().disabled, "Save still disabled"));
     await click(saveBtn());
     await flush();
-    t("saved age removes the box", () => assert(!fixer(), "box still showing"));
+    t("saved age removes the age field", () => assert(!fixer() || !fixer().querySelector('input[aria-label="Age"]'), "age field still showing"));
+    const posSel = fixer() && fixer().querySelector('select[aria-label="Position"]');
+    if (posSel) {
+      await setVal(posSel, "center");
+      await click(saveBtn());
+      await flush();
+      t("saving a sub's position removes the box", () => assert(!fixer(), "box still showing after position saved"));
+    }
   }
 }
 

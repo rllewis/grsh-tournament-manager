@@ -912,7 +912,8 @@ const FIX_DIVISIONS = ["gold_open","45a","senior_b","senior_c","womens"];
 function FillMissingInfo({ player, onFix }) {
   const needAge = player.registered_this_season!==false && !player.age;
   const needDiv = !player.division_requested;
-  const needPos = player.player_type!=="sub" && !player.position;
+  const isSubP = player.player_type==="sub";
+  const needPos = !player.position;   // subs can be given one too; it is optional for them
   const [age,setAge]=useState("");
   const [div,setDiv]=useState("");
   const [pos,setPos]=useState("");
@@ -936,7 +937,7 @@ function FillMissingInfo({ player, onFix }) {
         {needDiv&&<label><span style={lab}>Division</span>
           <select value={div} onChange={e=>setDiv(e.target.value)} style={inp} aria-label="Division"><option value="">Choose…</option>
             {FIX_DIVISIONS.map(d=><option key={d} value={d}>{DIVISION_LABEL[d]}</option>)}</select></label>}
-        {needPos&&<label><span style={lab}>Position</span>
+        {needPos&&<label><span style={lab}>Position{isSubP?" (optional)":""}</span>
           <select value={pos} onChange={e=>setPos(e.target.value)} style={inp} aria-label="Position"><option value="">Choose…</option>
             {ALL_POSITIONS.map(x=><option key={x} value={x}>{POSITION_LABEL[x]}</option>)}</select></label>}
       </div>
