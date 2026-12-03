@@ -49,7 +49,7 @@ console.log("division formats");
 const fmtDiv = (o) => div({ registered: 5, teams: 0, planned_teams: 4, goalies: 0, ...o });
 const teamsOnly = D.nextActions({ ...base, divisions: [fmtDiv({ format: "teams", draft_slots: 0, reg_slots: 4, full_teams: 1, goalie_need: 0 })] });
 ok(!teamsOnly.some((x) => x.key.startsWith("goalies_") || x.key.startsWith("teams_")), "registered-teams-only division never asks for draft teams or goalies");
-ok(teamsOnly.some((x) => x.key === "regteams_gold_open" && /1 of 4 registered teams is in/.test(x.text) && x.page === "grsh-captain-sync"), "points at Captain Sync: 1 of 4 registered teams");
+ok(teamsOnly.some((x) => x.key === "regteams_gold_open" && /1 of 4 registered teams is in/.test(x.text) && x.page === "grsh-tm-full-teams" && x.params === "?div=gold_open"), "points at Captain Teams filtered to the division: 1 of 4 registered teams");
 const mixed = D.nextActions({ ...base, divisions: [fmtDiv({ format: "both", draft_slots: 3, reg_slots: 1, full_teams: 1, goalie_need: 3, goalies: 1 })] });
 ok(mixed.some((x) => x.key === "goalies_gold_open" && /2 more goalies for 3 draft teams/.test(x.text)), "mixed: goalies sized on the 3 draft slots (not all 4 teams)");
 ok(!mixed.some((x) => x.key === "regteams_gold_open"), "mixed: all registered teams in -> no nag");

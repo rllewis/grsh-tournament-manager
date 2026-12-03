@@ -299,6 +299,64 @@ function grsh_register_admin_menu(): void {
     }
 }
 
+/**
+ * Put the GRSH submenu in the order the season runs: sign-up, captain teams, draft and rosters, game day, records, settings.
+ * Pages added by other classes (Invite Captain, Captain Sync, Print Score Sheets) are placed too. Anything not listed
+ * keeps its place at the end, and Dashboard stays first because the top-level menu link points at the first item.
+ */
+function grsh_order_admin_submenu(): void {
+    global $submenu;
+    $parent = 'grsh-tm-dashboard';
+    if ( empty( $submenu[ $parent ] ) || ! is_array( $submenu[ $parent ] ) ) {
+        return;
+    }
+    $order = [
+        'grsh-tm-dashboard',
+        'grsh-tm-players', 'grsh-tm-alternates',
+        'grsh-tm-full-teams', 'grsh-tm-invite-captain', 'grsh-captain-sync',
+        'grsh-tm-draft', 'grsh-tm-rosters',
+        'grsh-score-sheets',
+        'grsh-tm-history', 'grsh-tm-history-import', 'grsh-tm-reports',
+        'grsh-tm-settings',
+    ];
+    $by_slug = [];
+    foreach ( $submenu[ $parent ] as $item ) {
+        $by_slug[ (string) $item[2] ] = $item;
+    }
+    $sorted = [];
+    foreach ( $order as $slug ) {
+        if ( isset( $by_slug[ $slug ] ) ) {
+            $sorted[] = $by_slug[ $slug ];
+            unset( $by_slug[ $slug ] );
+        }
+    }
+    foreach ( $by_slug as $item ) {
+        $sorted[] = $item;
+    }
+    $submenu[ $parent ] = $sorted;
+}
+add_action( 'admin_menu', 'grsh_order_admin_submenu', 999 );
+
+/**
+ * Thin group labels in the GRSH submenu. Pure CSS, so there is nothing to break: a browser without :has() just shows the plain list.
+ */
+function grsh_submenu_group_css(): void {
+    $groups = [
+        'grsh-tm-players'    => 'Registration',
+        'grsh-tm-full-teams' => 'Captain teams',
+        'grsh-tm-draft'      => 'Draft and rosters',
+        'grsh-score-sheets'  => 'Game day',
+        'grsh-tm-history'    => 'Records',
+    ];
+    $css = '';
+    foreach ( $groups as $slug => $label ) {
+        $css .= '#adminmenu .wp-submenu li:has(> a[href$="page=' . $slug . '"])::before{content:"' . $label . '";display:block;padding:9px 12px 2px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#a7aaad;pointer-events:none}';
+    }
+    $css .= '#adminmenu .wp-submenu li:has(> a[href$="page=grsh-tm-settings"]){border-top:1px solid #3c434a;margin-top:8px;padding-top:4px}';
+    echo '<style id="grsh-submenu-groups">' . $css . '</style>' . "\n"; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static strings defined above
+}
+add_action( 'admin_head', 'grsh_submenu_group_css' );
+
 function grsh_render_app_shell(): void {
     echo '<div id="grsh-app" class="grsh-admin-root"></div>';
 }
