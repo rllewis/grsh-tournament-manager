@@ -87,6 +87,14 @@ t("returning players are not counted as registered", () => {
   assert.equal(I.divisionHealth({ players, caps: { "45A": 48 }, order: ["45A"], now: NOW })[0].registered, 0);
 });
 
+t("team-based divisions get no cap, pace or goalie warning", () => {
+  const h = I.divisionHealth({ players: mk(6, { div: "gold" }), caps: { gold: 30 }, order: ["gold"], teamOnly: ["gold"], now: NOW })[0];
+  assert.equal(h.teamOnly, true);
+  assert.equal(h.flags.length, 0);
+  assert.equal(h.projection.kind, "teams");
+  assert.equal(h.pct, null);
+});
+
 console.log("insights: recipients");
 t("recipientEmails dedupes and drops blanks", () => {
   assert.deepEqual(I.recipientEmails([{ email: "A@x.com" }, { email: "a@x.com " }, { email: "" }, {}]), ["a@x.com"]);

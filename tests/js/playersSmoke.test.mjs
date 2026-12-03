@@ -62,6 +62,16 @@ t("shows the page title and rows", () => {
 t("section nav is present", () => assert(document.querySelector('nav[aria-label="GRSH sections"]'), "no nav"));
 t("stat chips are buttons", () => assert(document.querySelector('[role="group"][aria-label="Quick filters"] button'), "no chip buttons"));
 
+t("no 'Invite N to register' button or 'not invited yet' wording (invites go out via Constant Contact)", () => {
+  assert(!byText("button", /Invite\s+\d+\s+to register/i), "invite button still on the page");
+  assert(!/not invited yet/i.test(document.body.textContent), "'not invited yet' wording still shown");
+});
+t("no empty Registration pipeline card", () => {
+  const hasCard = /Registration pipeline/i.test(document.body.textContent);
+  const stages = document.body.textContent.match(/Registered|Approved|Draft Eligible|Assigned/g);
+  assert(!hasCard || stages, "pipeline card shown with no stages");
+});
+
 console.log("players smoke: Division health");
 const more = byText("button", /^More/);
 t("More menu exists", () => assert(more, "no More button"));

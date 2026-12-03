@@ -272,6 +272,7 @@ function PipelineBar({ players, onStageClick }) {
     {key:"draft_eligible",label:"Draft Eligible",color:"#1A4F8A"},
     {key:"assigned",      label:"Assigned",      color:"#166534"},
   ];
+  if(!stages.some(s=>counts[s.key]>0)) return null;   // nothing at these stages (e.g. only returning players): no empty card
   const max=players.length;
   return (
     <div style={{ background:"#fff",border:"1px solid #E8E6DF",borderRadius:10,
@@ -663,31 +664,35 @@ function RenewalInviteModal({ targets, settings, onClose, onSent }) {
   );
 }
 
-// Renewal funnel strip: Not invited → Invited → Opened → Registered → Paid
-function RenewalFunnel({ counts, total, active, onPick, onInvite, inviteTargets }) {
+// Renewal funnel strip. Only what this page can know: who has registered and paid.
+// "Invited" and "Opened" appear only once invites have been sent with this plugin's own tracked links.
+// Emails sent from Constant Contact are invisible here.
+function RenewalFunnel({ counts, total, active, onPick }) {
+  const tracked=(counts.invited||0)+(counts.opened||0)>0;
+  const stages=tracked
+    ? RENEW_STAGES.map(s=>s.k==="not_invited"?{ ...s,label:"No tracked invite" }:s)
+    : [{ ...RENEW_STAGES[0],label:"Not registered yet" },RENEW_STAGES[3],RENEW_STAGES[4]];
   return (
     <div style={{ background:"#fff",border:"1px solid #E8E6DF",borderRadius:12,padding:"14px 16px",marginBottom:14 }}>
-      <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,gap:10,flexWrap:"wrap" }}>
-        <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".08em" }}>
-          Renewal funnel {CURRENT_YEAR} · {total} returning players
-        </div>
-        <button onClick={onInvite} disabled={!inviteTargets}
-          style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#1a1a2e",color:"#D4A017",border:"none",padding:"7px 14px",borderRadius:8,cursor:inviteTargets?"pointer":"default",opacity:inviteTargets?1:0.45 }}>
-          ✉ Invite {inviteTargets||0} to register
-        </button>
+      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".08em",marginBottom:10 }}>
+        Renewal funnel {CURRENT_YEAR} · {total} returning players
       </div>
       <div style={{ display:"flex",height:8,borderRadius:99,overflow:"hidden",background:"#F0EEE8",marginBottom:10 }} aria-hidden="true">
-        {RENEW_STAGES.map(st=>counts[st.k]>0&&<div key={st.k} style={{ width:`${(counts[st.k]/Math.max(total,1))*100}%`,background:st.color,opacity:active&&active!==st.k?0.3:1 }}/>)}
+        {stages.map(st=>counts[st.k]>0&&<div key={st.k} style={{ width:`${(counts[st.k]/Math.max(total,1))*100}%`,background:st.color,opacity:active&&active!==st.k?0.3:1 }}/>)}
       </div>
       <div style={{ display:"flex",gap:8,flexWrap:"wrap" }}>
-        {RENEW_STAGES.map(st=>(
+        {stages.map(st=>(
           <button key={st.k} onClick={()=>onPick(active===st.k?"":st.k)} aria-pressed={active===st.k}
             style={{ display:"flex",alignItems:"center",gap:8,background:active===st.k?"#1a1a2e":"#fff",border:`1px solid ${active===st.k?"#1a1a2e":"#E8E6DF"}`,borderRadius:99,padding:"5px 14px",cursor:"pointer" }}>
             <span style={{ width:8,height:8,borderRadius:"50%",background:st.color }}/>
             <span style={{ fontFamily:"'Fraunces',serif",fontSize:16,fontWeight:700,color:active===st.k?"#D4A017":st.color,lineHeight:1 }}>{counts[st.k]||0}</span>
-            <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:active===st.k?"#D4A017":"#888",textTransform:"uppercase",letterSpacing:".06em" }}>{st.label}</span><span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:active===st.k?"#D4A017":"#5B6270" }}>{total>0?Math.round(((counts[st.k]||0)/total)*100):0}%</span>
+            <span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:active===st.k?"#D4A017":"#5B6270",textTransform:"uppercase",letterSpacing:".06em" }}>{st.label}</span><span style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:active===st.k?"#D4A017":"#5B6270" }}>{total>0?Math.round(((counts[st.k]||0)/total)*100):0}%</span>
           </button>
         ))}
+      </div>
+      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270",marginTop:10 }}>
+        {tracked?"Invited and Opened come from invites sent with this plugin's tracked links. Emails sent from Constant Contact are not tracked here."
+                :"Emails sent from Constant Contact are not tracked here, so this shows who has registered, not who was emailed."}
       </div>
     </div>
   );
@@ -1168,7 +1173,7 @@ function ExportLogModal({ onClose }) {
   );
 }// Division health: one row per division, worked out from the player list already on this page.
 function DivisionHealthModal({ players, onClose, onShow }) {
-  const rows=useMemo(()=>divisionHealth({players,caps:DIV_REG.caps,order:DIV_REG.order,labels:DIV_REG.labels}),[players]);
+  const rows=useMemo(()=>divisionHealth({players,caps:DIV_REG.caps,order:DIV_REG.order,labels:DIV_REG.labels,teamOnly:DIV_REG.order.filter(d=>DIV_REG.formats[d]==="teams")}),[players]);
   useEffect(()=>{ const k=(e)=>{ if(e.key==="Escape") onClose(); }; window.addEventListener("keydown",k); return ()=>window.removeEventListener("keydown",k); },[onClose]);
   const mono={ fontFamily:"'DM Mono',monospace" };
   const sevCol={ high:"#991B1B", med:"#92400E", info:"#1E3A8A" };
@@ -1192,8 +1197,8 @@ function DivisionHealthModal({ players, onClose, onShow }) {
                   <div>{r.registered}{r.cap>0?` / ${r.cap}`:""}{r.pct!==null&&<span style={{ color:"#5B6270" }}> ({r.pct}%)</span>}</div>
                   {r.cap>0&&<div role="img" aria-label={`${r.pct}% of capacity`} style={{ height:6,background:"#E8E6DF",borderRadius:99,overflow:"hidden",marginTop:4,width:120 }}><div style={{ height:"100%",width:`${Math.min(100,r.pct)}%`,background:r.pct>100?"#991B1B":r.pct>=80?"#92400E":"#1a1a2e" }}/></div>}
                 </td>
-                <td style={td}>{r.paid} · {r.waived}</td>
-                <td style={{ ...td,color:r.goalies===0&&r.registered>0?"#991B1B":"#1a1a2e",fontWeight:r.goalies===0&&r.registered>0?700:400 }}>{r.goalies}{r.goalies===0&&r.registered>0&&" ⚠"}</td>
+                <td style={td}>{r.teamOnly?"–":`${r.paid} · ${r.waived}`}</td>
+                <td style={{ ...td,color:r.goalies===0&&r.registered>0&&!r.teamOnly?"#991B1B":"#1a1a2e",fontWeight:r.goalies===0&&r.registered>0&&!r.teamOnly?700:400 }}>{r.teamOnly?"–":<>{r.goalies}{r.goalies===0&&r.registered>0&&" ⚠"}</>}</td>
                 <td style={{ ...td,maxWidth:220 }}>{r.projection.text}</td>
                 <td style={td}>{r.flags.length===0?<span style={{ color:"#5B6270" }}>Nothing flagged</span>:r.flags.map((f,i)=><div key={i} style={{ color:sevCol[f.sev] }}>{f.sev==="high"?"⚠ ":""}{f.text}</div>)}</td>
                 <td style={td}><button onClick={()=>onShow(r.div)} style={{ ...mono,fontSize:11,background:"#fff",border:"1px solid #E8E6DF",borderRadius:6,padding:"3px 10px",cursor:"pointer" }}>Show players</button></td>
@@ -1533,8 +1538,7 @@ function SectionNav({ current }) {
     const up7=n(QUEUE_FILTERS.unpaid_7);
     if(up7) items.push({key:"unpaid_7",sev:"med",count:up7,text:`registered over a week ago and still ${up7!==1?"haven't":"hasn't"} paid`,cta:"Review"});
     if(funnelCounts.opened) items.push({key:"funnel_opened",sev:"info",count:funnelCounts.opened,text:`opened their renewal invite but haven't registered`,funnel:"opened",cta:"Nudge"});
-    if(funnelCounts.not_invited) items.push({key:"invite_all",sev:"info",count:funnelCounts.not_invited,text:`returning player${funnelCounts.not_invited!==1?"s":""} not invited yet`,invite:true,cta:"Invite"});
-    const order={high:0,med:1,info:2};
+    if(funnelCounts.not_invited) items.push({key:"not_registered",sev:"info",count:funnelCounts.not_invited,text:`returning player${funnelCounts.not_invited!==1?"s have":" has"} not registered yet`,funnel:"not_invited",cta:"Show"});    const order={high:0,med:1,info:2};
     return items.sort((a,b)=>order[a.sev]-order[b.sev]);
   },[players,capWarnings,dupeCount,funnelCounts,invites]);
 
@@ -1770,7 +1774,7 @@ function SectionNav({ current }) {
               <div style={{ display:"inline-block",fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:500,letterSpacing:".1em",textTransform:"uppercase",background:"#1a1a2e",color:"#D4A017",padding:"3px 12px",borderRadius:99,marginBottom:6 }}>Season 2027</div>
               <h1 style={{ fontFamily:"'Fraunces',serif",fontSize:26,fontWeight:700,color:"#1a1a2e",margin:"0 0 3px",letterSpacing:"-.5px" }}>Players</h1>
               <p style={{ fontFamily:"'DM Mono',monospace",fontSize:12,color:"#5B6270",margin:0 }}>
-                Player pool · {regCount} registered{retCount>0&&` · ${retCount} returning`}{funnelCounts.not_invited>0&&` · ${funnelCounts.not_invited} not invited`}{lastLoaded&&` · updated ${lastLoaded.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}`}
+                Player pool · {regCount} registered{retCount>0&&` · ${retCount} returning`}{lastLoaded&&` · updated ${lastLoaded.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}`}
                 <button onClick={refreshNow} disabled={refreshing} style={{ marginLeft:10,fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"2px 10px",borderRadius:99,cursor:"pointer" }}>{refreshing?"Refreshing...":"↻ Refresh"}</button>
                 <button onClick={()=>setOverviewOpen(o=>!o)} aria-expanded={overviewOpen} style={{ marginLeft:6,fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"2px 10px",borderRadius:99,cursor:"pointer" }}>{overviewOpen?"Hide overview":"Show overview"}</button>
                 {/* #24 empty state sync prompt */}
@@ -1778,12 +1782,13 @@ function SectionNav({ current }) {
               </p>
             </div>
             <div style={{ display:"flex",gap:7,alignItems:"center",flexWrap:"wrap" }}>
-              {inviteTargets.length>0&&<button onClick={()=>setShowInvite(true)} title="Opens a preview. Nothing is sent until you confirm." style={{ fontFamily:"'DM Mono',monospace",fontSize:12,fontWeight:600,background:"#1a1a2e",color:"#D4A017",border:"none",padding:"8px 16px",borderRadius:8,cursor:"pointer" }}>✉ Invite {inviteTargets.length} to register</button>}
+              {retCount>0&&<button onClick={()=>{ clearFilters(); setScope("returning"); }} title="Lists returning players who have not registered, ready to copy or export for Constant Contact" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,fontWeight:600,background:"#1a1a2e",color:"#D4A017",border:"none",padding:"8px 16px",borderRadius:8,cursor:"pointer" }}>Show {retCount} not yet registered</button>}
               {/* WOW 5 dupes */}
               {dupeCount>0&&<button onClick={()=>setShowDupes(true)} style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#FEF3C7",border:"1px solid #FDE68A",color:"#92400E",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>⧉ {dupeCount} possible duplicate{dupeCount!==1?"s":""}</button>}
               <div style={{ position:"relative" }}>
                 <button onClick={()=>setShowMore(m=>!m)} aria-expanded={showMore} aria-haspopup="true" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>More ▾</button>
                 {showMore&&<><div onClick={()=>setShowMore(false)} style={{ position:"fixed",inset:0,zIndex:150 }}/><div className="p-more-menu" onClick={e=>{ if(e.target.closest("button")&&!e.target.closest(".p-col-wrap")) setShowMore(false); }}>
+              {inviteTargets.length>0&&<button onClick={()=>setShowInvite(true)} title="Sends email from WordPress with a personal registration link, separate from Constant Contact. You see a preview and must confirm." style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>✉ Send tracked invite from this plugin…</button>}
               <button onClick={()=>setShowExportLog(true)} title="Who downloaded or copied player contact details (administrators only)" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>🔒 Export log</button>
               <button onClick={()=>setShowHealth(true)} title="Fill, paid, goalies and sign-up pace for each division" style={{ fontFamily:"'DM Mono',monospace",fontSize:12,background:"#fff",border:"1px solid #E8E6DF",color:"#1a1a2e",padding:"7px 12px",borderRadius:8,cursor:"pointer" }}>📊 Division health</button>
               {/* WOW 4 draft preview */}
@@ -1860,7 +1865,7 @@ function SectionNav({ current }) {
                       <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:col,fontWeight:500 }}>
                         {cv.text}{cv.kind==="draft"&&` · ${nPaid} paid`} {cv.over&&"⚠ over"}
                       </div>
-                      <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:nG===0?"#991B1B":"#5B6270",marginTop:2 }}>Goalies: {nG}{nG===0&&" ⚠ none"}</div>
+                      {cv.kind==="draft"&&n>0&&<div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:nG===0?"#991B1B":"#5B6270",marginTop:2 }}>Goalies: {nG}{nG===0&&" ⚠ none"}</div>}
                     </div>
                   );
                 })}

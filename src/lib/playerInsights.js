@@ -62,9 +62,15 @@ export function playerTimeline(p, invite) {
 
 // caps: { div: number }, order: [div ids], labels: { div: label }.
 // Pace uses only form registrations from the last 14 days, so the historical import cannot fake a surge.
-export function divisionHealth({ players, caps, order, labels, now = new Date(), windowDays = 14, minRecent = 5 }) {
+// teamOnly: division ids that run on registered teams (no player draft). Their player counts and goalies
+// are not meaningful here, so they get no cap, pace or goalie warning.
+export function divisionHealth({ players, caps, order, labels, teamOnly = [], now = new Date(), windowDays = 14, minRecent = 5 }) {
   return order.map((div) => {
     const reg = players.filter((p) => p.registered_this_season !== false && p.division_requested === div);
+    if (teamOnly.includes(div)) {
+      return { div, label: labels?.[div] || div, registered: reg.length, paid: 0, waived: 0, goalies: 0, cap: 0, pct: null, recent: 0, teamOnly: true,
+        projection: { kind: "teams", text: "Team-based division: counted by teams, not players" }, flags: [] };
+    }
     const cap = caps?.[div] || 0;
     const paid = reg.filter((p) => p.payment_status === "paid").length;
     const waived = reg.filter((p) => p.payment_status === "waived").length;
