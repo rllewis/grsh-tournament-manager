@@ -278,7 +278,7 @@ function grsh_register_admin_menu(): void {
         'grsh-tm-dashboard'      => __( 'Dashboard',      'grsh' ),
         'grsh-tm-players'        => __( 'Players',        'grsh' ),
         'grsh-tm-rosters'        => __( 'Rosters',        'grsh' ),
-        'grsh-tm-full-teams'     => __( 'Full Team Rosters', 'grsh' ),
+        'grsh-tm-full-teams'     => __( 'Captain Teams', 'grsh' ),
         'grsh-tm-draft'          => __( 'Draft',          'grsh' ),
         'grsh-tm-alternates'     => __( 'Alternates',     'grsh' ),
         'grsh-tm-history'        => __( 'History',        'grsh' ),

@@ -1213,7 +1213,7 @@ function DivisionHealthModal({ players, onClose, onShow }) {
 }// One place to see how the 13 GRSH screens group together (WordPress only allows a flat submenu).
 const NAV_GROUPS=[
   {label:"Registration",items:[["grsh-tm-players","Players"],["grsh-tm-invite-captain","Invite Captain"],["grsh-tm-history-import","Import History"]]},
-  {label:"Teams",items:[["grsh-tm-rosters","Rosters"],["grsh-tm-full-teams","Full Team Rosters"],["grsh-captain-sync","Captain Sync"]]},
+  {label:"Teams",items:[["grsh-tm-rosters","Rosters"],["grsh-tm-full-teams","Captain Teams"],["grsh-captain-sync","Captain Sync"]]},
   {label:"Draft day",items:[["grsh-tm-draft","Draft"],["grsh-tm-alternates","Alternates"],["grsh-score-sheets","Print Score Sheets"]]},
   {label:"Insights",items:[["grsh-tm-dashboard","Dashboard"],["grsh-tm-reports","Reports"],["grsh-tm-history","History"]]},
   {label:"Setup",items:[["grsh-tm-settings","Settings"]]},

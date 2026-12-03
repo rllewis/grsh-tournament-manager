@@ -106,7 +106,7 @@ t("renders without throwing", () => { if (crashed) throw crashed; });
 t("title and teams", () => { assert(/Rosters/.test(body()), "no title"); assert(/Team A/.test(body()) && /Team B/.test(body()), "no teams"); });
 t("team-only division with nothing to draft is hidden, with a pointer", () => {
   assert(allByText('[role="tab"]', /Gold Open/).length === 0, "Gold Open tab still shown");
-  assert(/Not shown: Gold Open/.test(body()) && /Full Team Rosters/.test(body()), "no pointer");
+  assert(/Not shown: Gold Open/.test(body()) && /Captain Teams/.test(body()), "no pointer");
 });
 t("tabs: roving tabindex and a divisions label", () => {
   const tabs = [...document.querySelectorAll('[role="tablist"][aria-label="Divisions"] [role="tab"]')];

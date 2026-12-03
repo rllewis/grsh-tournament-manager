@@ -332,7 +332,7 @@ export default function Rosters() {
             {d.label}<span title={lab.title} style={{ fontSize: 12, opacity: lab.muted ? .8 : .9 }}>{lab.text}{d.total > 0 && d.teams > 0 ? ` · ${d.teams} team${d.teams === 1 ? "" : "s"}` : ""}</span>
           </button>); })}
       </div>
-      {shownDivs.hidden.length > 0 && <div style={{ fontSize: 12, color: SOFT, marginBottom: 12 }}>Not shown: {shownDivs.hidden.map((d) => d.label).join(", ")}. {shownDivs.hidden.length === 1 ? "This division takes" : "These divisions take"} whole teams, so there is nothing to draft here. See Full Team Rosters.</div>}
+      {shownDivs.hidden.length > 0 && <div style={{ fontSize: 12, color: SOFT, marginBottom: 12 }}>Not shown: {shownDivs.hidden.map((d) => d.label).join(", ")}. {shownDivs.hidden.length === 1 ? "This division takes" : "These divisions take"} whole teams, so there is nothing to draft here. See Captain Teams.</div>}
 
       {live && <div style={{ background: "#FEF3C7", border: "1px solid #F59E0B", color: "#92400E", padding: "10px 14px", borderRadius: 10, marginBottom: 12, fontSize: 14 }}>
         The draft for this division is <b>{data.draft_status}</b>. Editing is off here until it finishes or is reset on the Draft page — otherwise the two pages would overwrite each other.
