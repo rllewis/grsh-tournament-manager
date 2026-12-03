@@ -12,6 +12,7 @@ import {
   POS_LABEL, POS_SHORT, tierOf, scoreOf, teamStats, bandOf, spreadOf, targetSize, slotTemplate, fillSlots,
   pinViolations, assignMap, diffAssign, proposeBalance, findSwaps, projectMove, suggestFor, teamHealth,
   divisionTabLabel, lockSummary, lockBlock, positionNeeds, explainSwap, comparePlans, currentAssign, plannedTeamNames, blockers as blockersOf, warnings as warningsOf, whyDisabled, KEY_ITEMS,
+  spreadText, bandCounts, supplyCheck, readiness, playerMatches, hasFilter, teamCode, dropPreview, explainMove, visibleDivisions, approvalRows,
 } from "../lib/rosterEngine";
 
 const API   = window.grshConfig?.apiUrl || "/wp-json/grsh/v1";
@@ -55,27 +56,29 @@ const btn = (kind = "ghost", extra = {}) => ({
   background: kind === "primary" ? INK : kind === "danger" ? "#B91C1C" : WHITE,
   color: kind === "primary" || kind === "danger" ? WHITE : INK, ...extra,
 });
-const chip = (c, extra = {}) => ({ display: "inline-block", fontSize: 11, fontWeight: 700, padding: "2px 7px", borderRadius: 999, background: c.bg, color: c.color, whiteSpace: "nowrap", ...extra });
+const chip = (c, extra = {}) => ({ display: "inline-block", fontSize: 12, fontWeight: 700, padding: "2px 7px", borderRadius: 999, background: c.bg, color: c.color, whiteSpace: "nowrap", ...extra });
 
 function PosDot({ p }) {
   const c = POS_COLOR[effPos(p)] || { bg: "#F3F4F6", color: SOFT };
   return <span title={POS_LABEL[effPos(p)] || "No position"} style={{ ...chip(c), width: 20, textAlign: "center", padding: "2px 0", fontFamily: F_NUM }}>{POS_SHORT[effPos(p)] || "?"}</span>;
 }
 
-function PlayerRow({ p, dense, onPeek, draggable, onDragStart, onDragEnd, captain, pinned, held, selected }) {
+function PlayerRow({ p, dense, onPeek, draggable, onDragStart, onDragEnd, captain, pinned, held, selected, dim }) {
   const tier = tierOf(p), tc = TIER_COLOR(tier), rb = formatReturningBadge((p.returning_seasons || []).length);
   return (
     <div draggable={draggable} onDragStart={onDragStart} onDragEnd={onDragEnd} onClick={() => onPeek && onPeek(p)}
-      style={{ display: "flex", alignItems: "center", gap: 7, padding: dense ? "5px 8px" : "7px 10px", background: selected ? "#FFF8E1" : WHITE,
+      role="button" tabIndex={0} onKeyDown={(e) => { if ((e.key === "Enter" || e.key === " ") && onPeek) { e.preventDefault(); onPeek(p); } }}
+      aria-label={`${fullName(p)}, ${POS_LABEL[effPos(p)] || "no position"}, tier ${tier || "none"}${p.payment_status !== "paid" ? ", payment not paid" : ""}. Press Enter for details and Move to.`}
+      style={{ display: "flex", alignItems: "center", gap: 7, padding: dense ? "5px 8px" : "7px 10px", background: selected ? "#FFF8E1" : WHITE, opacity: dim ? 0.35 : 1,
         border: `1px solid ${selected ? GOLD : LINE}`, borderRadius: 8, cursor: draggable ? "grab" : "pointer", fontFamily: F_UI, fontSize: 13, color: INK, userSelect: "none" }}>
       <PosDot p={p} />
       <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 600 }}>
         {fullName(p)}{captain && <span title="Captain" style={{ marginLeft: 5, color: GOLD, fontWeight: 800 }}>C</span>}
       </span>
-      {held && <span title="Locked to this team: auto-balance and swaps will not move them" style={{ fontSize: 11 }}>🔒</span>}
-      {pinned && <span title="Has a keep-together / keep-apart rule" style={{ fontSize: 11 }}>📌</span>}
-      {p.payment_status !== "paid" && <span title={`Payment: ${p.payment_status}`} style={{ width: 7, height: 7, borderRadius: 4, background: "#DC2626" }} />}
-      {p.sandbagging_flag && <span title="Sandbagging flag" style={{ fontSize: 11 }}>⚑</span>}
+      {held && <span role="img" aria-label="Locked to this team" title="Locked to this team: auto-balance and swaps will not move them" style={{ fontSize: 12 }}>🔒</span>}
+      {pinned && <span role="img" aria-label="Has a keep-together or keep-apart rule" title="Has a keep-together / keep-apart rule" style={{ fontSize: 12 }}>📌</span>}
+      {p.payment_status !== "paid" && <span role="img" aria-label={`Payment ${p.payment_status}`} title={`Payment: ${p.payment_status}`} style={chip({ bg: "#FEE2E2", color: "#991B1B" }, { padding: "1px 5px", fontFamily: F_NUM })}>$</span>}
+      {p.sandbagging_flag && <span role="img" aria-label="Sandbagging flag" title="Sandbagging flag" style={{ fontSize: 12 }}>⚑</span>}
       {rb && <span title="Returning player" style={chip({ bg: "#F3E8FF", color: "#6B21A8" })}>{rb}</span>}
       <span title={`Skill tier ${tier || "unassigned"}`} style={chip(tc)}>{tier || "—"}</span>
       <span title="Player score (tier + years)" style={{ fontFamily: F_NUM, fontSize: 12, color: MUTED, width: 34, textAlign: "right" }}>{scoreOf(p).toFixed(1)}</span>
@@ -87,11 +90,11 @@ function Modal({ title, onClose, children, width = 560, footer }) {
   useEffect(() => { const h = (e) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, [onClose]);
   return (
     <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(20,20,40,.45)", zIndex: 100000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
-      <div onClick={(e) => e.stopPropagation()} role="dialog" aria-label={title}
+      <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={title}
         style={{ background: WHITE, borderRadius: 14, width: "100%", maxWidth: width, maxHeight: "88vh", display: "flex", flexDirection: "column", boxShadow: "0 20px 60px rgba(0,0,0,.3)", fontFamily: F_UI, color: INK }}>
         <div style={{ padding: "14px 18px", borderBottom: `1px solid ${LINE}`, display: "flex", alignItems: "center" }}>
           <h3 style={{ margin: 0, fontFamily: F_HEAD, fontSize: 19, flex: 1 }}>{title}</h3>
-          <button onClick={onClose} aria-label="Close" style={btn("ghost", { padding: "4px 10px" })}>✕</button>
+          <button onClick={onClose} aria-label="Close" autoFocus style={btn("ghost", { padding: "4px 10px" })}>✕</button>
         </div>
         <div style={{ padding: 18, overflowY: "auto" }}>{children}</div>
         {footer && <div style={{ padding: "12px 18px", borderTop: `1px solid ${LINE}`, display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>{footer}</div>}
@@ -112,15 +115,21 @@ export default function Rosters() {
   const [undo, setUndo]       = useState([]);
   const [peek, setPeek]       = useState(null);       // player id
   const [modal, setModal]     = useState(null);       // {kind, ...}
-  const [posF, setPosF]       = useState("all");
+
   const [q, setQ]             = useState("");
-  const [sortBy, setSortBy]   = useState("score");
+  const [sortBy, setSortBy]   = useState(() => { try { return window.localStorage.getItem("grsh_roster_sort") === "name" ? "name" : "score"; } catch (e) { return "score"; } });
   const [drag, setDrag]       = useState(null);       // player id
   const [hover, setHover]     = useState(null);       // team id | "pool"
   const [suggestTeam, setSuggestTeam] = useState(null);
   const [reveal, setReveal]   = useState(null);       // {i, shown}
   const [printing, setPrinting] = useState(false);
   const [keyOpen, setKeyOpen] = useState(false);
+  const [posSet, setPosSet]   = useState([]);          // multi-select position filter (empty = all)
+  const [unpaidOnly, setUnpaidOnly] = useState(false);
+  const [saveErr, setSaveErr] = useState("");          // persistent "did not save" banner
+  const [announce, setAnnounce] = useState("");       // screen-reader announcement
+  const [lastMove, setLastMove] = useState("");
+  const searchRef = useRef(null);
   const dataRef = useRef(null); dataRef.current = data;
 
   const flash = useCallback((msg, kind = "ok") => { setToast({ msg, kind }); window.clearTimeout(flash.t); flash.t = window.setTimeout(() => setToast(null), kind === "err" ? 7000 : 3500); }, []);
@@ -132,9 +141,9 @@ export default function Rosters() {
       const res = await fetch(`${API}${path}`, { method, headers: { "Content-Type": "application/json", "X-WP-Nonce": NONCE }, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" });
       let json = null; try { json = await res.json(); } catch (e) { /* non-JSON error page */ }
       if (!res.ok) { const m = (json && (json.error || json.message)) || `Request failed (${res.status}).`; const e = new Error(m); e.json = json; e.status = res.status; throw e; }
-      if (json && json.teams && json.pool) { setData(json); if (method !== "GET") setSavedAt(hhmm()); }
+      if (json && json.teams && json.pool) { setData(json); if (method !== "GET") { setSavedAt(hhmm()); setSaveErr(""); } }
       return json;
-    } finally { setSaving((n) => n - 1); }
+    } catch (e) { if (method !== "GET") setSaveErr(e.message || "Could not save."); throw e; } finally { setSaving((n) => n - 1); }
   }, []);
 
   const load = useCallback(async (d) => {
@@ -166,12 +175,19 @@ export default function Rosters() {
   const byId = useMemo(() => { const m = new Map(); allPlayers.forEach((p) => m.set(p.id, p)); return m; }, [allPlayers]);
   const lockSum = useMemo(() => lockSummary(teams, pins, locks, byId), [teams, pins, locks, byId]);
   const teamOf = useMemo(() => assignMap(teams), [teams]);
-  const counts = useMemo(() => ({ all: pool.length, goaltender: pool.filter((p) => effPos(p) === "goaltender").length, defenseman: pool.filter((p) => effPos(p) === "defenseman").length, center: pool.filter((p) => effPos(p) === "center").length, winger: pool.filter((p) => effPos(p) === "winger").length }), [pool]);
+  const counts = useMemo(() => ({ all: pool.length, goaltender: pool.filter((p) => effPos(p) === "goaltender").length, defenseman: pool.filter((p) => effPos(p) === "defenseman").length, center: pool.filter((p) => effPos(p) === "center").length, winger: pool.filter((p) => effPos(p) === "winger").length, unpaid: pool.filter((p) => p.payment_status !== "paid").length }), [pool]);
+  const filt = { pos: posSet, unpaid: unpaidOnly, q }, filtering = hasFilter(filt);
   const shownPool = useMemo(() => {
-    const s = q.trim().toLowerCase();
-    const r = pool.filter((p) => (posF === "all" || effPos(p) === posF) && (!s || fullName(p).toLowerCase().includes(s)));
+    const r = pool.filter((p) => playerMatches(p, { pos: posSet, unpaid: unpaidOnly, q }));
     return r.sort((a, b) => sortBy === "name" ? a.last_name.localeCompare(b.last_name) : scoreOf(b) - scoreOf(a) || a.id - b.id);
-  }, [pool, posF, q, sortBy]);
+  }, [pool, posSet, unpaidOnly, q, sortBy]);
+  // fairness lens: while a card is being dragged, what every open team's spread would be if it landed there
+  const lens = useMemo(() => { if (!drag) return null; const pl = byId.get(drag); return pl ? dropPreview(teams, pl, MAX, cfg) : null; }, [drag, teams, byId, MAX, cfg]);
+  const supply = useMemo(() => supplyCheck({ pool, teams, cfg, planned: cfg.planned_teams }), [pool, teams, cfg]);
+  const ready = readiness(data?.gate);
+  const bands = useMemo(() => bandCounts(stats, th), [stats, th]);
+  const shownDivs = visibleDivisions(data?.divisions, data?.division);
+
   const proj = useMemo(() => {
     if (!drag || typeof hover !== "number") return null;
     const pl = byId.get(drag); if (!pl) return null;
@@ -201,6 +217,7 @@ export default function Rosters() {
     try {
       await call("/rosters/moves", "POST", { division: d.division, moves: moves.map((m) => ({ player_id: m.player_id, team_id: m.team_id ?? null })), type, note });
       if (record) setUndo((u) => [...u.slice(-29), { inverse, label: note || `${moves.length} move${moves.length > 1 ? "s" : ""}` }]);
+      setLastMove(`${note || `${moves.length} move${moves.length > 1 ? "s" : ""}`}. Saved.`);
       return true;
     } catch (e) { flash(e.message, "err"); setData(d); load(d.division); return false; }
   }, [call, flash, load]);
@@ -217,6 +234,20 @@ export default function Rosters() {
     const h = (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) { e.preventDefault(); doUndo(); } };
     window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h);
   }, [doUndo]);
+
+  // tell screen-reader users what a move did to the balance (the visual board changes silently for them)
+  useEffect(() => { if (lastMove) { setAnnounce(`${lastMove} Spread is now ${spreadText(stats)} points.`); setLastMove(""); } }, [lastMove, stats]);
+  // do not let the tab close while a save is in flight
+  useEffect(() => {
+    if (!saving) return undefined;
+    const h = (e) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", h); return () => window.removeEventListener("beforeunload", h);
+  }, [saving]);
+  // "/" jumps to the pool search, like most admin lists
+  useEffect(() => {
+    const h = (e) => { if (e.key === "/" && !e.ctrlKey && !e.metaKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) { e.preventDefault(); if (searchRef.current) searchRef.current.focus(); } };
+    window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h);
+  }, []);
 
   const dropOn = (teamIdOrPool) => {
     const id = drag; setDrag(null); setHover(null);
@@ -262,10 +293,11 @@ export default function Rosters() {
     if (guard()) return;
     const want = Math.max(0, planned - teams.length); if (!want) return;
     const names = plannedTeamNames(teams.map((t) => t.name), want); let made = 0;
-    try { for (const n of names) { await call("/rosters/teams", "POST", { division: data.division, name: n }); made++; } flash(`Created ${made} team${made === 1 ? "" : "s"}.`); }
+    try { for (const n of names) { await call("/rosters/teams", "POST", { division: data.division, name: n }); made++; } flash(`Created ${made} team${made === 1 ? "" : "s"}. Use Edit on a team to rename or recolour it.`); }
     catch (e) { flash(`${made ? `Created ${made}, then stopped: ` : ""}${e.message}`, "err"); }
   };
-  const runFix = (act) => {
+  const startPrint = () => { setPrinting(true); window.setTimeout(() => { window.print(); setPrinting(false); }, 150); };
+  const disabledNote = readOnly ? whyDisabled("balance", { readOnly }) : !teams.length ? "Auto-balance and Find swaps unlock once this division has teams." : teams.length < 2 ? "Find swaps needs at least two teams." : "";  const runFix = (act) => {
     if (act === "newteams") { planned > teams.length ? createPlanned() : setModal({ kind: "newteam" }); }
     else if (act === "balance") setModal({ kind: "balance", mode: pool.length && teams.some((t) => t.players.length) ? "fill" : "rebalance" });
     else if (act === "swaps") setModal({ kind: "swaps" });
@@ -274,7 +306,7 @@ export default function Rosters() {
 
   return (
     <div className="gr" style={{ fontFamily: F_UI, color: INK, padding: "16px 20px 60px", maxWidth: 1700, margin: "0 auto" }} onDragEnd={() => { setDrag(null); setHover(null); }}>
-      <style>{`.gr button:disabled{opacity:.4;cursor:not-allowed}.gr button:focus-visible,.gr select:focus-visible,.gr input:focus-visible{outline:3px solid ${GOLD};outline-offset:2px}.gr .gr-key{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:12px;color:${MUTED};background:${PAPER};border-radius:8px;padding:8px 10px;margin-bottom:8px}@media print{body *{visibility:hidden!important}.grsh-print,.grsh-print *{visibility:visible!important}.grsh-print{position:absolute;left:0;top:0;width:100%}}`}</style>
+      <style>{`.gr{font-variant-numeric:tabular-nums}.gr button:disabled,.gr button[aria-disabled="true"]{background:${WHITE}!important;color:#6b6b7b!important;border:1px dashed #B9B6AA!important;cursor:not-allowed}.gr button:focus-visible,.gr select:focus-visible,.gr input:focus-visible,.gr [role="button"]:focus-visible,.gr [role="tab"]:focus-visible{outline:3px solid ${INK};outline-offset:2px;box-shadow:0 0 0 5px ${GOLD}}.gr .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.gr .gr-key{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:12px;color:${MUTED};background:${PAPER};border-radius:8px;padding:8px 10px;margin-bottom:8px}@media print{body *{visibility:hidden!important}.grsh-print,.grsh-print *{visibility:visible!important}.grsh-print{position:absolute;left:0;top:0;width:100%}}`}</style>
 
       {/* header */}
       <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 10 }}>
@@ -283,15 +315,24 @@ export default function Rosters() {
         <span style={{ flex: 1 }} />
       </div>
 
+      {saveErr && <div role="alert" style={{ background: "#FEF2F2", border: "1px solid #FCA5A5", color: "#991B1B", padding: "8px 12px", borderRadius: 10, marginBottom: 12, fontSize: 13, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <span style={{ flex: 1, minWidth: 220 }}><b>The last change did not save.</b> {saveErr} If the board looks wrong, reload it from the server.</span>
+        <button style={btn("ghost", { padding: "3px 9px", fontSize: 12 })} onClick={() => { setSaveErr(""); load(data.division); }}>Reload now</button>
+        <button style={btn("ghost", { padding: "3px 9px", fontSize: 12 })} onClick={() => setSaveErr("")}>Dismiss</button>
+      </div>}
+      <div className="sr" role="status" aria-live="polite">{announce}</div>
+
       {/* division tabs */}
-      <div role="tablist" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
-        {data.divisions.map((d) => (
-          <button key={d.key} role="tab" aria-selected={d.key === data.division} onClick={() => d.key !== data.division && load(d.key)}
-            style={{ ...btn(d.key === data.division ? "primary" : "ghost"), display: "flex", gap: 8, alignItems: "center" }}>
-            {d.label}<span title={divisionTabLabel(d).title} style={{ fontSize: 11, opacity: divisionTabLabel(d).muted ? .6 : .85 }}>{divisionTabLabel(d).text}</span>
-          </button>
-        ))}
+      <div role="tablist" aria-label="Divisions"
+        onKeyDown={(e) => { if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return; const ks = shownDivs.shown.map((d) => d.key), i = ks.indexOf(data.division); if (i < 0) return; e.preventDefault(); load(ks[(i + (e.key === "ArrowRight" ? 1 : ks.length - 1)) % ks.length]); }}
+        style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: shownDivs.hidden.length ? 4 : 12 }}>
+        {shownDivs.shown.map((d) => { const lab = divisionTabLabel(d), on = d.key === data.division; return (
+          <button key={d.key} role="tab" aria-selected={on} tabIndex={on ? 0 : -1} onClick={() => !on && load(d.key)}
+            style={{ ...btn(on ? "primary" : "ghost"), display: "flex", gap: 8, alignItems: "center" }}>
+            {d.label}<span title={lab.title} style={{ fontSize: 12, opacity: lab.muted ? .8 : .9 }}>{lab.text}{d.total > 0 && d.teams > 0 ? ` · ${d.teams} team${d.teams === 1 ? "" : "s"}` : ""}</span>
+          </button>); })}
       </div>
+      {shownDivs.hidden.length > 0 && <div style={{ fontSize: 12, color: SOFT, marginBottom: 12 }}>Not shown: {shownDivs.hidden.map((d) => d.label).join(", ")}. {shownDivs.hidden.length === 1 ? "This division takes" : "These divisions take"} whole teams, so there is nothing to draft here. See Full Team Rosters.</div>}
 
       {live && <div style={{ background: "#FEF3C7", border: "1px solid #F59E0B", color: "#92400E", padding: "10px 14px", borderRadius: 10, marginBottom: 12, fontSize: 14 }}>
         The draft for this division is <b>{data.draft_status}</b>. Editing is off here until it finishes or is reset on the Draft page — otherwise the two pages would overwrite each other.
@@ -300,31 +341,38 @@ export default function Rosters() {
         Published {data.published.at}. Rosters are read-only.{data.changes_since_publish > 0 && <> <b>{data.changes_since_publish} roster move{data.changes_since_publish > 1 ? "s were" : " was"} made after publishing.</b> Open Activity to see them, then resend the emails if players should be told.</>}</div>}
 
       {/* stepper */}
-      <div style={{ display: "flex", gap: 6, marginBottom: 12, flexWrap: "wrap" }}>
+      <div role="group" aria-label="Roster stages" style={{ display: "flex", gap: 6, marginBottom: 12, flexWrap: "wrap", alignItems: "center" }}>
         {STAGES.map((s, i) => (
-          <button key={s.key} onClick={() => setModal({ kind: "publish", focus: s.key })}
+          <button key={s.key} aria-current={i === stageIdx ? "step" : undefined} onClick={() => setModal({ kind: "publish", focus: s.key })}
+            title={i < stageIdx ? "Done. Open its checklist." : i === stageIdx ? "You are here. Open its checklist." : "Not reached yet. Open its checklist."}
             style={{ ...btn("ghost"), background: i === stageIdx ? "#FFF8E1" : i < stageIdx ? "#DCFCE7" : WHITE, borderColor: i === stageIdx ? GOLD : LINE }}>
             {i < stageIdx ? "✓ " : `${i + 1}. `}{s.label}
+            {i === stageIdx && stageIdx < 3 && blockList.length > 0 && <span style={{ marginLeft: 6, fontSize: 12, fontWeight: 700, color: "#92400E" }}>· {blockList.length} to do</span>}
           </button>
         ))}
-        <span style={{ fontSize: 12, color: SOFT, alignSelf: "center", marginLeft: 6 }}>Click a step to open its checklist.</span>
+        <span style={{ fontSize: 13, color: SOFT, marginLeft: 6 }}>Click a step to open its checklist.</span>
+        {ready.total > 0 && data.stage !== "published" && <span style={{ flex: 1, minWidth: 180, maxWidth: 320, marginLeft: "auto" }} title="Green checks on the publish checklist">
+          <span style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: MUTED, fontWeight: 600 }}><span>Ready to publish</span><span style={{ fontFamily: F_NUM }}>{ready.ok} of {ready.total} checks</span></span>
+          <span role="progressbar" aria-valuemin={0} aria-valuemax={ready.total} aria-valuenow={ready.ok} aria-label="Publish checklist progress" style={{ display: "block", height: 8, background: "#EEE", borderRadius: 4, overflow: "hidden" }}><span style={{ display: "block", width: `${ready.pct}%`, height: "100%", background: ready.fail ? "#B45309" : "#166534" }} /></span>
+        </span>}
       </div>
-      {blockList.length > 0 && data.stage !== "published" && (
-        <div role="region" aria-label="What blocks publishing" style={{ background: "#FEF2F2", border: "1px solid #FCA5A5", borderRadius: 10, padding: "8px 12px", marginBottom: 12, fontSize: 13 }}>
-          <b style={{ color: "#991B1B" }}>{blockList.length} thing{blockList.length > 1 ? "s" : ""} to fix before you can publish</b>
+
+      {blockList.length > 0 && data.stage !== "published" && (() => { const calm = data.stage === "draft"; return (
+        <div role="region" aria-label="What blocks publishing" style={{ background: calm ? "#F0F4FF" : "#FEF2F2", border: `1px solid ${calm ? "#C7D2FE" : "#FCA5A5"}`, borderRadius: 10, padding: "8px 12px", marginBottom: 12, fontSize: 13 }}>
+          <b style={{ color: calm ? "#1E3A8A" : "#991B1B" }}>{calm ? `To do before you can publish (${blockList.length})` : `${blockList.length} thing${blockList.length > 1 ? "s" : ""} to fix before you can publish`}</b>
           {blockList.map((b) => <div key={b.key} style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 4 }}>
-            <span style={{ flex: 1 }}>⛔ {b.text}</span>
-            {b.fix && <button style={btn("ghost", { padding: "3px 9px", fontSize: 12 })} onClick={() => runFix(b.fix.act)}>{b.fix.label}</button>}
+            <span style={{ flex: 1 }}>{calm ? "○" : "⛔"} {b.text}</span>
+            {b.fix && !(b.fix.act === "newteams" && !teams.length && !readOnly) && <button style={btn("ghost", { padding: "3px 9px", fontSize: 12 })} onClick={() => runFix(b.fix.act)}>{b.fix.label}</button>}
           </div>)}
-        </div>
-      )}
+        </div>); })()}
+
       {!blockList.length && warnList.length > 0 && data.stage !== "published" && (
         <div style={{ background: "#FFFBEB", border: "1px solid #FCD34D", borderRadius: 10, padding: "6px 12px", marginBottom: 12, fontSize: 13, color: "#92400E" }}>
           Nothing blocks publishing. {warnList.length} thing{warnList.length > 1 ? "s" : ""} worth a look: {warnList.slice(0, 2).map((w) => w.text).join("; ")}{warnList.length > 2 ? "…" : ""} <button className="gr-link" style={{ background: "none", border: 0, color: "#92400E", textDecoration: "underline", cursor: "pointer", fontSize: 13 }} onClick={() => setModal({ kind: "publish", focus: "review" })}>See all</button>
         </div>
       )}
 
-      {/* sticky balance bar */}
+      {supply && data.stage !== "published" && !readOnly && <div role="note" style={{ background: supply.tone === "warn" ? "#FFFBEB" : supply.tone === "ok" ? "#F0FDF4" : "#F3F4F6", border: `1px solid ${supply.tone === "warn" ? "#FCD34D" : supply.tone === "ok" ? "#BBF7D0" : LINE}`, color: supply.tone === "warn" ? "#92400E" : supply.tone === "ok" ? "#166534" : MUTED, borderRadius: 10, padding: "6px 12px", marginBottom: 12, fontSize: 13 }}><b>Supply check:</b> {supply.text}</div>}      {/* sticky balance bar */}
       <div style={{ position: "sticky", top: 32, zIndex: 50, background: PAPER, paddingBottom: 8 }}>
         <div style={{ background: WHITE, border: `1px solid ${LINE}`, borderRadius: 12, padding: "10px 12px", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", flex: 1, minWidth: 260 }}>
@@ -333,28 +381,31 @@ export default function Rosters() {
               const r = rowFor(t.id), b = BAND[bandOf(r?.parity ?? null, th)];
               return (
                 <div key={t.id} title={`${t.name}: average score ${r?.raw?.toFixed(1) ?? "—"}, balance ${r?.parity?.toFixed(0) ?? "—"}`} style={{ minWidth: 110 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, fontWeight: 700 }}>
-                    <span style={{ color: t.colour }}>{t.name}</span><span style={{ fontFamily: F_NUM, color: b.color }}>{r?.parity === null || r?.parity === undefined ? "—" : r.parity.toFixed(0)}</span>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, fontWeight: 700 }}>
+                    <span><b style={{ fontFamily: F_NUM, color: INK }}>{teamCode(teams.indexOf(t))}</b> <span style={{ color: t.colour }}>{t.name}</span></span><span style={{ fontFamily: F_NUM, color: b.color }}>{r?.parity === null || r?.parity === undefined ? "—" : r.parity.toFixed(0)}</span>
                   </div>
                   <div style={{ height: 8, background: "#EEE", borderRadius: 4, overflow: "hidden" }}><div style={{ width: `${Math.min(100, r?.norm ?? 0)}%`, height: "100%", background: t.colour }} /></div>
                 </div>
               );
             })}
           </div>
-          <div style={{ fontSize: 12, color: MUTED, textAlign: "right" }}>
-            <div>Spread <b style={{ fontFamily: F_NUM }}>{spreadOf(stats).toFixed(1)}</b> pts</div>
+          <div style={{ fontSize: 13, color: MUTED, textAlign: "right" }}>
+            <div title="Spread is the gap, in points, between the strongest and weakest team average. Lower means more even teams.">Spread <b style={{ fontFamily: F_NUM }}>{spreadText(stats)}</b>{spreadText(stats) === "–" ? "" : " pts"}</div>
+            {bands.total > 0 && <div style={{ fontSize: 12 }} title="Teams by balance band">{bands.balanced} of {bands.total} balanced{bands.review + bands.rebalance > 0 ? ` · ${bands.review + bands.rebalance} to review` : ""}</div>}
             <div>{pool.length} unassigned · target {target}/team</div>
           </div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            <button style={btn("primary")} disabled={readOnly || !teams.length} title={whyDisabled("balance", { readOnly, teams: teams.length })} onClick={() => setModal({ kind: "balance", mode: pool.length && teams.some((t) => t.players.length) ? "fill" : "rebalance" })}>Auto-balance…</button>
-            <button style={btn()} disabled={readOnly || teams.length < 2} title={whyDisabled("swaps", { readOnly, teams: teams.length }) || "Find one-for-one swaps that even out the teams"} onClick={() => setModal({ kind: "swaps" })}>Find swaps</button>
-            <button style={btn()} disabled={!undo.length || readOnly} onClick={doUndo} title={whyDisabled("undo", { readOnly, undo: undo.length }) || "Ctrl+Z"}>Undo{undo.length ? ` (${undo.length})` : ""}</button>
-            <button style={btn()} onClick={() => setModal({ kind: "plans" })}>Plans ({data.plans.length})</button>
-            <button style={btn()} onClick={() => setModal({ kind: "rules" })} title="Every player with a lock, rule or captain role">Rules &amp; locks{lockSum.broken > 0 ? ` (${lockSum.broken} broken)` : lockSum.held ? ` (${lockSum.held} 🔒)` : ""}</button>
-            <button style={btn()} onClick={() => setModal({ kind: "activity" })}>Activity</button>
-            <button style={btn()} onClick={() => setModal({ kind: "print" })}>Print / Reveal</button>
+            <button style={btn(!readOnly && teams.length ? "primary" : "ghost")} aria-disabled={readOnly || !teams.length} title={whyDisabled("balance", { readOnly, teams: teams.length })} onClick={() => { if (readOnly || !teams.length) { flash(whyDisabled("balance", { readOnly, teams: teams.length })); return; } setModal({ kind: "balance", mode: pool.length && teams.some((t) => t.players.length) ? "fill" : "rebalance" }); }}>Auto-balance…</button>
+            <button style={btn()} aria-disabled={readOnly || teams.length < 2} title={whyDisabled("swaps", { readOnly, teams: teams.length }) || "Find one-for-one swaps that even out the teams"} onClick={() => { if (readOnly || teams.length < 2) { flash(whyDisabled("swaps", { readOnly, teams: teams.length })); return; } setModal({ kind: "swaps" }); }}>Find swaps</button>
+            <button style={btn()} aria-disabled={!undo.length || readOnly} onClick={() => { if (!undo.length || readOnly) { flash(whyDisabled("undo", { readOnly, undo: undo.length })); return; } doUndo(); }} title={whyDisabled("undo", { readOnly, undo: undo.length }) || "Ctrl+Z"}>Undo{undo.length ? ` (${undo.length})` : ""}</button>
+            <span aria-hidden="true" style={{ width: 1, background: LINE, margin: "0 4px" }} /><button style={btn("ghost", { fontWeight: 500 })} onClick={() => setModal({ kind: "plans" })}>Plans ({data.plans.length})</button>
+            <button style={btn("ghost", { fontWeight: 500 })} onClick={() => setModal({ kind: "rules" })} title="Every player with a lock, rule or captain role">Rules &amp; locks{lockSum.broken > 0 ? ` (${lockSum.broken} broken)` : lockSum.held ? ` (${lockSum.held} 🔒)` : ""}</button>
+            <button style={btn("ghost", { fontWeight: 500 })} onClick={() => setModal({ kind: "activity" })}>Activity</button>
+            <button style={btn("ghost", { fontWeight: 500 })} disabled={!teams.length} onClick={startPrint} title="Print one clean card per team (names and positions only)">Print cards</button>
+            <button style={btn("ghost", { fontWeight: 500 })} disabled={!teams.length} onClick={() => setReveal({ i: 0, shown: 0 })} title="Full-screen reveal, one player at a time. Nothing is sent or published.">Reveal mode</button>
           </div>
         </div>
+        {disabledNote && <div role="note" style={{ marginTop: 6, fontSize: 13, color: MUTED }}>{disabledNote}</div>}
         {violations.length > 0 && <div style={{ marginTop: 6, fontSize: 12, color: "#92400E", background: "#FEF3C7", borderRadius: 8, padding: "6px 10px" }}>
           {violations.length} keep-together / keep-apart rule{violations.length > 1 ? "s are" : " is"} broken:{" "}
           {violations.slice(0, 3).map((v) => `${fullName(byId.get(v.a) || { first_name: "?", last_name: "" })} ${v.type === "together" ? "&" : "≠"} ${fullName(byId.get(v.b) || { first_name: "?", last_name: "" })}`).join("; ")}
@@ -362,32 +413,40 @@ export default function Rosters() {
       </div>
 
       {/* board: teams + pool */}
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 340px", gap: 16, alignItems: "start" }}>
+      <div style={{ display: "grid", gridTemplateColumns: teams.length === 0 && pool.length === 0 ? "minmax(0,1fr) 240px" : "minmax(0,1fr) 340px", gap: 16, alignItems: "start" }}>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(270px,1fr))", gap: 12 }}>
           {teams.map((t) => {
             const r = rowFor(t.id), band = bandOf(r?.parity ?? null, th), b = BAND[band];
             const h = teamHealth(t, teams, pins, cfg, th, MAX);
             const slots = fillSlots(t, template);
             const isHover = hover === t.id && drag;
+            const lensRow = lens && lens.byTeam[t.id], isBest = !!lens && lens.best === t.id;
             const sg = suggestTeam === t.id ? suggestFor(t, teams, pool, pins, cfg, MAX, 3) : null;
             return (
               <div key={t.id}
                 onDragOver={(e) => { if (drag && !readOnly) { e.preventDefault(); setHover(t.id); } }}
                 onDragLeave={() => setHover((x) => (x === t.id ? null : x))}
                 onDrop={(e) => { e.preventDefault(); dropOn(t.id); }}
-                style={{ background: WHITE, border: `2px solid ${isHover ? GOLD : LINE}`, borderTop: `5px solid ${t.colour}`, borderRadius: 12, padding: 10, opacity: t.locked ? 0.92 : 1 }}>
+                style={{ background: WHITE, borderStyle: "solid", borderWidth: "5px 2px 2px", borderColor: `${t.colour} ${isHover || isBest ? GOLD : LINE} ${isHover || isBest ? GOLD : LINE}`, borderRadius: 12, padding: 10, opacity: t.locked ? 0.92 : 1 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <div style={{ flex: 1, fontFamily: F_HEAD, fontSize: 18, fontWeight: 700, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.locked && "🔒 "}{t.name}</div>
+                  <div style={{ flex: 1, fontFamily: F_HEAD, fontSize: 18, fontWeight: 700, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.locked && "🔒 "}<span style={{ fontFamily: F_NUM, fontSize: 12, color: SOFT, marginRight: 6 }}>{teamCode(teams.indexOf(t))}</span>{t.name}</div>
                   <span title="Balance vs. the other teams" style={chip(b)}>{b.label}{r?.parity != null ? ` ${r.parity.toFixed(0)}` : ""}</span>
                 </div>
                 <div style={{ display: "flex", gap: 10, fontSize: 12, color: MUTED, margin: "4px 0 8px", flexWrap: "wrap" }}>
                   <span>{t.players.length}/{target} players</span>
+                  {t.players.some((p) => p.payment_status !== "paid") && <span style={{ color: "#991B1B", fontWeight: 600 }}>{t.players.filter((p) => p.payment_status !== "paid").length} unpaid</span>}
                   <span>Avg score <b style={{ fontFamily: F_NUM }}>{r?.raw != null ? r.raw.toFixed(1) : "—"}</b></span>
                   {h.score !== null && <span title={h.issues.join(" · ") || "No issues"}>Health <b style={{ fontFamily: F_NUM, color: h.score >= 80 ? "#166534" : h.score >= 60 ? "#92400E" : "#991B1B" }}>{h.score}</b></span>}
                 </div>
                 <div style={{ display: "flex", gap: 4, margin: "0 0 8px", flexWrap: "wrap" }} aria-label="Players by position">
-                  {positionNeeds(t, cfg).map((x) => <span key={x.pos} title={`${x.label}: ${x.have}${x.need ? ` (needs ${x.need})` : ""}`} style={chip(x.tone === "bad" ? { bg: "#FEE2E2", color: "#991B1B" } : x.tone === "warn" ? { bg: "#FEF3C7", color: "#92400E" } : { bg: "#F3F4F6", color: MUTED }, { fontFamily: F_NUM })}>{x.short} {x.have}{x.need && x.tone !== "ok" ? `/${x.need}` : ""}</span>)}
+                  {positionNeeds(t, cfg).map((x) => <span key={x.pos} title={`${x.label}: ${x.have}${x.need ? ` (needs ${x.need})` : ""}`} style={chip(x.tone === "bad" ? { bg: "#FEE2E2", color: "#991B1B" } : x.tone === "warn" ? { bg: "#FEF3C7", color: "#92400E" } : { bg: "#F3F4F6", color: MUTED }, { fontFamily: F_NUM, ...(posSet.includes(x.pos) ? { outline: `2px solid ${INK}` } : {}) })}>{x.short} {x.have}{x.need && x.tone !== "ok" ? `/${x.need}` : ""}</span>)}
                 </div>
+                {posSet.length > 0 && (() => { const need = positionNeeds(t, cfg).filter((x) => posSet.includes(x.pos) && (x.tone === "bad" || (x.tone === "warn" && x.have === 0))); return need.length ? <div style={{ fontSize: 12, color: "#92400E", fontWeight: 600, margin: "-4px 0 8px" }}>Needs {need.map((x) => x.label.toLowerCase()).join(", ")}</div> : null; })()}
+                {lensRow && !lensRow.same && <div aria-hidden="true" style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", fontSize: 12, marginBottom: 6, color: lensRow.delta > 0.05 ? "#166534" : lensRow.delta < -0.05 ? "#991B1B" : MUTED }}>
+                  {isBest && <span style={chip({ bg: "#FEF3C7", color: "#92400E" })}>Best fit</span>}
+                  <span>Spread {lensRow.spreadBefore.toFixed(1)} → <b style={{ fontFamily: F_NUM }}>{lensRow.spreadAfter.toFixed(1)}</b>{lensRow.delta > 0.05 ? " (better)" : lensRow.delta < -0.05 ? " (worse)" : ""}</span>
+                  {lensRow.needsGoalie && <span style={chip({ bg: "#FEE2E2", color: "#991B1B" })}>fills a goalie spot</span>}
+                </div>}
                 {isHover && proj && (
                   <div style={{ background: "#FFF8E1", border: `1px dashed ${GOLD}`, borderRadius: 8, padding: "5px 8px", fontSize: 12, marginBottom: 8 }}>
                     If dropped here: balance <b>{proj.before?.parity != null ? proj.before.parity.toFixed(0) : "—"}</b> → <b>{proj.after?.parity != null ? proj.after.parity.toFixed(0) : "—"}</b>
@@ -397,7 +456,7 @@ export default function Rosters() {
                 <div style={{ display: "grid", gap: 4 }}>
                   {slots.map((s) => s.player ? (
                     <PlayerRow key={s.player.id} p={s.player} dense captain={t.captain_player_id === s.player.id} pinned={pinned.has(s.player.id)} held={heldSet.has(s.player.id)} selected={peek === s.player.id}
-                      draggable={!readOnly && !t.locked && !heldSet.has(s.player.id)} onPeek={(p) => setPeek(p.id)}
+                      dim={filtering && !playerMatches(s.player, filt)} draggable={!readOnly && !t.locked && !heldSet.has(s.player.id)} onPeek={(p) => setPeek(p.id)}
                       onDragStart={(e) => { e.dataTransfer.setData("text/plain", String(s.player.id)); e.dataTransfer.effectAllowed = "move"; setDrag(s.player.id); }} onDragEnd={() => { setDrag(null); setHover(null); }} />
                   ) : (
                     <button key={s.slot.key} disabled={readOnly || t.locked} onClick={() => setSuggestTeam(suggestTeam === t.id ? null : t.id)}
@@ -431,8 +490,9 @@ export default function Rosters() {
             <div style={{ gridColumn: "1 / -1", background: WHITE, border: `2px dashed ${LINE}`, borderRadius: 12, padding: "28px 20px", textAlign: "center" }}>
               <div style={{ fontFamily: F_HEAD, fontSize: 20, fontWeight: 700, marginBottom: 6 }}>No teams in {data.division_label} yet</div>
               <p style={{ margin: "0 auto 14px", maxWidth: 460, fontSize: 14, color: MUTED }}>{planned ? `Settings plans ${planned} team${planned === 1 ? "" : "s"} for this division. Create them now, then drag players from the list on the right, or let Auto-balance fill them.` : "Add a team, then drag players from the list on the right, or let Auto-balance fill it."}</p>
+              {pool.length === 0 && <p style={{ margin: "-6px auto 14px", maxWidth: 460, fontSize: 13, color: SOFT }}>No players are registered in {data.division_label} yet, so the teams will start empty.</p>}
               {planned > 0 && <button style={btn("primary", { marginRight: 8 })} onClick={createPlanned}>Create {planned} team{planned === 1 ? "" : "s"}</button>}
-              <button style={btn()} onClick={() => setModal({ kind: "newteam" })}>Add one team</button>
+              <button style={planned > 0 ? { background: "none", border: 0, color: MUTED, textDecoration: "underline", cursor: "pointer", fontSize: 13, fontFamily: F_UI, padding: "8px 6px" } : btn("primary")} onClick={() => setModal({ kind: "newteam" })}>{planned > 0 ? "or add one team by name" : "Add a team"}</button>
             </div>
           )}
           {!readOnly && teams.length > 0 && planned > teams.length && (
@@ -457,20 +517,27 @@ export default function Rosters() {
               <button type="button" aria-expanded={keyOpen} onClick={() => setKeyOpen(!keyOpen)} style={btn("ghost", { padding: "2px 8px", fontSize: 12 })} title="What the dots, chips and numbers mean">Key</button>
             </div>
             {keyOpen && <div className="gr-key" role="note" style={{ marginTop: 8 }}>{KEY_ITEMS.map((k) => <div key={k.label} style={{ display: "contents" }}><b style={{ fontFamily: F_NUM }}>{k.mark}</b><span><b>{k.label}.</b> {k.text}</span></div>)}</div>}
-            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", margin: "8px 0" }}>
-              {[["all", "All"], ["goaltender", "Goalies"], ["defenseman", "Defense"], ["center", "Center"], ["winger", "Wing"]].map(([k, l]) => (
-                <button key={k} onClick={() => setPosF(k)} style={{ ...btn(posF === k ? "primary" : "ghost"), padding: "3px 8px", fontSize: 12 }}>{l} <span style={{ fontFamily: F_NUM, opacity: .8 }}>{counts[k]}</span></button>
+            <div role="group" aria-label="Filter the pool" style={{ display: "flex", gap: 4, flexWrap: "wrap", margin: "8px 0 4px" }}>
+              <button aria-pressed={!posSet.length && !unpaidOnly} onClick={() => { setPosSet([]); setUnpaidOnly(false); }} style={{ ...btn(!posSet.length && !unpaidOnly ? "primary" : "ghost"), padding: "3px 8px", fontSize: 12 }}>All <span style={{ fontFamily: F_NUM, opacity: .8 }}>{counts.all}</span></button>
+              {[["goaltender", "Goalies"], ["defenseman", "Defense"], ["center", "Center"], ["winger", "Wing"]].map(([k, l]) => (
+                <button key={k} aria-pressed={posSet.includes(k)} onClick={() => setPosSet((s) => (s.includes(k) ? s.filter((x) => x !== k) : [...s, k]))} style={{ ...btn(posSet.includes(k) ? "primary" : "ghost"), padding: "3px 8px", fontSize: 12 }}>{l} <span style={{ fontFamily: F_NUM, opacity: .8 }}>{counts[k]}</span></button>
               ))}
+              <button aria-pressed={unpaidOnly} onClick={() => setUnpaidOnly((v) => !v)} style={{ ...btn(unpaidOnly ? "primary" : "ghost"), padding: "3px 8px", fontSize: 12 }}>Unpaid <span style={{ fontFamily: F_NUM, opacity: .8 }}>{counts.unpaid}</span></button>
             </div>
+            {filtering && <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", fontSize: 12, color: MUTED, margin: "0 0 6px" }}>
+              <span>Showing {shownPool.length} of {pool.length} in the pool. Rostered players who do not match are dimmed.</span>
+              <button style={btn("ghost", { padding: "1px 8px", fontSize: 12 })} onClick={() => { setPosSet([]); setUnpaidOnly(false); setQ(""); }}>Clear filters</button>
+            </div>}
             <div style={{ display: "flex", gap: 6 }}>
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name…" aria-label="Search players" style={{ flex: 1, padding: "6px 8px", border: `1px solid ${LINE}`, borderRadius: 8, fontFamily: F_UI, fontSize: 13 }} />
-              <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} aria-label="Sort pool" style={{ border: `1px solid ${LINE}`, borderRadius: 8, fontSize: 13, padding: "0 8px", minWidth: 104 }}>
+
+<input ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name or tier  ( / )" aria-label="Search players (press / to focus)" style={{ flex: 1, padding: "6px 8px", border: `1px solid ${LINE}`, borderRadius: 8, fontFamily: F_UI, fontSize: 13 }} />
+              <select value={sortBy} onChange={(e) => { setSortBy(e.target.value); try { window.localStorage.setItem("grsh_roster_sort", e.target.value); } catch (err) { /* private mode: keep the choice for this visit only */ } }} aria-label="Sort pool" style={{ border: `1px solid ${LINE}`, borderRadius: 8, fontSize: 13, padding: "0 8px", minWidth: 104 }}>
                 <option value="score">Score ↓</option><option value="name">Name</option>
               </select>
             </div>
           </div>
           <div style={{ overflowY: "auto", padding: "4px 10px 10px", display: "grid", gap: 4 }}>
-            {shownPool.length === 0 && <div style={{ fontSize: 13, color: SOFT, padding: 12, textAlign: "center" }}>{pool.length === 0 ? "Everyone is on a team." : "No one matches that filter."}</div>}
+            {shownPool.length === 0 && <div style={{ fontSize: 13, color: SOFT, padding: 12, textAlign: "center" }}>{pool.length === 0 ? (totalPlayers === 0 ? `No players are registered in ${data.division_label} yet.` : "Everyone registered is on a team.") : "No one matches that filter."}</div>}
             {shownPool.map((p) => (
               <PlayerRow key={p.id} p={p} dense pinned={pinned.has(p.id)} selected={peek === p.id} draggable={!readOnly} onPeek={(x) => setPeek(x.id)}
                 onDragStart={(e) => { e.dataTransfer.setData("text/plain", String(p.id)); e.dataTransfer.effectAllowed = "move"; setDrag(p.id); }} onDragEnd={() => { setDrag(null); setHover(null); }} />
@@ -530,10 +597,11 @@ function PeekCard({ p, teams, pins, held, onLock, byId, allPlayers, teamOf, read
   const tier = tierOf(p), bd = scoreBreakdown(tier, p.years_experience || 0, 0), cur = teamOf[p.id] ?? null, team = teams.find((t) => t.id === cur);
   const mine = pins.filter((x) => x.a === p.id || x.b === p.id);
   const [other, setOther] = useState(""), [type, setType] = useState("together");
+  useEffect(() => { const h = (e) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, [onClose]);
   const others = allPlayers.filter((x) => x.id !== p.id).sort((a, b) => a.last_name.localeCompare(b.last_name));
   return (
-    <div style={{ position: "fixed", top: 40, right: 0, bottom: 0, width: 330, background: WHITE, borderLeft: `1px solid ${LINE}`, boxShadow: "-8px 0 30px rgba(0,0,0,.12)", zIndex: 90000, padding: 16, overflowY: "auto", fontFamily: F_UI, color: INK }}>
-      <div style={{ display: "flex", alignItems: "center" }}><h3 style={{ margin: 0, fontFamily: F_HEAD, fontSize: 20, flex: 1 }}>{fullName(p)}</h3><button style={btn("ghost", { padding: "3px 9px" })} onClick={onClose} aria-label="Close player card">✕</button></div>
+    <div role="complementary" aria-label="Player details" style={{ position: "fixed", top: 40, right: 0, bottom: 0, width: 330, background: WHITE, borderLeft: `1px solid ${LINE}`, boxShadow: "-8px 0 30px rgba(0,0,0,.12)", zIndex: 90000, padding: 16, overflowY: "auto", fontFamily: F_UI, color: INK }}>
+      <div style={{ display: "flex", alignItems: "center" }}><h3 style={{ margin: 0, fontFamily: F_HEAD, fontSize: 20, flex: 1 }}>{fullName(p)}</h3><button style={btn("ghost", { padding: "3px 9px" })} onClick={onClose} autoFocus aria-label="Close player card">✕</button></div>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "8px 0" }}>
         <PosDot p={p} /><span style={chip(TIER_COLOR(tier))}>Tier {tier || "—"}</span>
         {formatReturningBadge((p.returning_seasons || []).length) && <span style={chip({ bg: "#F3E8FF", color: "#6B21A8" })}>{formatReturningBadge((p.returning_seasons || []).length)}</span>}
@@ -623,7 +691,7 @@ function BalanceModal({ teams, pool, pins, locks, cfg, th, MAX, initialMode, onC
       <div style={{ display: "grid", gap: 3 }}>
         {prop.moves.map((m) => <label key={m.player_id} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, padding: "4px 6px", borderRadius: 6, background: off[m.player_id] ? "#F9F9F6" : "#F6FAF6", cursor: "pointer" }}>
           <input type="checkbox" checked={!off[m.player_id]} onChange={() => setOff((o) => ({ ...o, [m.player_id]: !o[m.player_id] }))} />
-          <PosDot p={m.player} /><span style={{ flex: 1 }}>{fullName(m.player)} <span style={{ color: SOFT }}>({tierOf(m.player) || "—"}, {scoreOf(m.player).toFixed(1)})</span></span>
+          <PosDot p={m.player} /><span style={{ flex: 1 }}>{fullName(m.player)} <span style={{ color: SOFT }}>({tierOf(m.player) || "—"}, {scoreOf(m.player).toFixed(1)})</span><span style={{ display: "block", fontSize: 12, color: MUTED }}>Why: {explainMove({ player: m.player, from: m.from, to: m.to }, teams, cfg, MAX)}</span></span>
           <span style={{ color: SOFT }}>{nameOf(m.from)} → <b style={{ color: INK }}>{nameOf(m.to)}</b></span>
         </label>)}
       </div>
@@ -650,6 +718,8 @@ function SwapsModal({ teams, pins, locks, cfg, MAX, onClose, onApply }) {
 
 function PlansModal({ plans, readOnly, byId, teams, MAX, onClose, onSave, onRestore, onDelete }) {
   const [name, setName] = useState(""); const [cmp, setCmp] = useState(null);   // { id, against }
+  const planSpreads = useMemo(() => Object.fromEntries(plans.map((x) => [x.id, comparePlans(currentAssign(teams), x.assign || {}, byId, teams, MAX).spreadTo])), [plans, teams, byId, MAX]);
+  const bestPlan = plans.length > 1 ? plans.reduce((a, x) => (planSpreads[x.id] < planSpreads[a.id] ? x : a), plans[0]).id : null;
   const nm = (id) => (id === null ? "Unassigned" : (teams.find((t) => t.id === id) || {}).name || "?");
   const shown = useMemo(() => {
     if (!cmp) return null; const pl = plans.find((x) => x.id === cmp.id); if (!pl) return null;
@@ -675,7 +745,7 @@ function PlansModal({ plans, readOnly, byId, teams, MAX, onClose, onSave, onRest
       <div style={{ maxHeight: 200, overflowY: "auto", display: "grid", gap: 2 }}>{shown.res.moves.map((m) => <div key={m.player.id} style={{ fontSize: 12 }}><b>{fullName(m.player)}</b> <span style={{ color: SOFT }}>{nm(m.from)} → </span><b>{nm(m.to)}</b></div>)}</div>
     </div>}
     {plans.map((p) => <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 0", borderTop: `1px solid ${LINE}` }}>
-      <div style={{ flex: 1 }}><b>{p.name}</b><div style={{ fontSize: 12, color: SOFT }}>{p.created_at}{p.by ? ` · ${p.by}` : ""} · {p.count} players</div></div>
+      <div style={{ flex: 1 }}><b>{p.name}</b><div style={{ fontSize: 12, color: SOFT }}>{p.created_at}{p.by ? ` · ${p.by}` : ""} · {p.count} players · spread <b style={{ fontFamily: F_NUM }}>{planSpreads[p.id].toFixed(1)}</b>{bestPlan === p.id && <span style={{ ...chip({ bg: "#DCFCE7", color: "#166534" }), marginLeft: 6 }}>Most even</span>}</div></div>
       <button style={btn()} onClick={() => setCmp(cmp && cmp.id === p.id ? null : { id: p.id, against: "now" })} aria-pressed={!!cmp && cmp.id === p.id}>Compare</button>
       <button style={btn()} disabled={readOnly} onClick={() => onRestore(p.id)}>Restore</button>
       <button style={btn("ghost")} onClick={() => onDelete(p.id)} aria-label={`Delete plan ${p.name}`}>✕</button>
@@ -684,7 +754,7 @@ function PlansModal({ plans, readOnly, byId, teams, MAX, onClose, onSave, onRest
 }
 
 function PublishModal({ data, readOnly, teams, onClose, call, flash, lockAll }) {
-  const [sp, setSp] = useState(null), [busy, setBusy] = useState(false);
+  const [sp, setSp] = useState(null), [busy, setBusy] = useState(false), [ask, setAsk] = useState(null), [typed, setTyped] = useState("");
   const fails = data.gate.filter((g) => g.level === "fail"), published = data.stage === "published";
   const ICON = { ok: "✅", warn: "⚠️", fail: "⛔" };
   const copy = (t) => { try { navigator.clipboard.writeText(t); flash("Link copied"); } catch (e) { flash("Copy failed — select and copy the link manually.", "err"); } };
@@ -693,15 +763,22 @@ function PublishModal({ data, readOnly, teams, onClose, call, flash, lockAll }) 
   const preview = async () => { try { setPv(await call(`/rosters/publish-preview?division=${encodeURIComponent(data.division)}`)); } catch (e) { flash(e.message, "err"); } };
   const checkSp = async () => { try { setSp(await call(`/rosters/sportspress?division=${encodeURIComponent(data.division)}`)); } catch (e) { flash(e.message, "err"); } };
   const publish = async (resend) => {
-    if (!window.confirm(resend ? "Email every rostered player again?" : "Publish rosters and email each rostered player their team?")) return;
+    /* confirmation is the typed PUBLISH step in the footer */
     setBusy(true);
     try { const r = await call("/rosters/publish", "POST", { division: data.division, resend }); const pr = r.publish_result || {}; flash(`Published. Emails sent: ${pr.sent || 0}, failed: ${pr.failed || 0}, skipped: ${pr.skipped || 0}`); }
     catch (e) { flash(e.message, "err"); } finally { setBusy(false); }
   };
   return <Modal title="Review & publish" onClose={onClose} width={640}
-    footer={published ? <button style={btn()} disabled={busy} onClick={() => publish(true)}>Resend emails</button>
-      : <button style={btn("primary")} disabled={busy || fails.length > 0} onClick={() => publish(false)} title={fails.length ? "Fix the blockers first" : ""}>Publish & email players</button>}>
-    <h4 style={{ margin: "0 0 6px", fontFamily: F_HEAD }}>Checklist</h4>
+    footer={ask ? <>
+      <label style={{ fontSize: 13, flex: 1, minWidth: 220 }}>{ask === "resend" ? "Email every rostered player again?" : "Publish and email every rostered player their team?"} This cannot be undone. Type <b>PUBLISH</b> to confirm:{" "}
+        <input autoFocus value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Type PUBLISH to confirm" style={{ padding: 6, border: `1px solid ${LINE}`, borderRadius: 8, width: 110, marginLeft: 4 }} /></label>
+      <button style={btn()} onClick={() => { setAsk(null); setTyped(""); }}>Cancel</button>
+      <button style={btn("primary")} disabled={busy || typed.trim().toUpperCase() !== "PUBLISH"} onClick={() => { const again = ask === "resend"; setAsk(null); setTyped(""); publish(again); }}>{ask === "resend" ? "Resend emails" : "Publish & email"}</button>
+    </> : published ? <button style={btn()} disabled={busy} onClick={() => setAsk("resend")}>Resend emails</button>
+      : <button style={btn("primary")} disabled={busy || fails.length > 0} onClick={() => setAsk("publish")} title={fails.length ? "Fix the blockers first" : ""}>Publish & email players</button>}>
+    
+
+<h4 style={{ margin: "0 0 6px", fontFamily: F_HEAD }}>Checklist</h4>
     {data.gate.map((g) => <div key={g.key} style={{ fontSize: 14, padding: "3px 0" }}>{ICON[g.level]} {g.text}</div>)}
     {!published && <div style={{ margin: "10px 0" }}>
       <button style={btn()} onClick={() => lockAll(true)} disabled={!teams.length}>Lock all teams</button>{" "}
@@ -711,19 +788,20 @@ function PublishModal({ data, readOnly, teams, onClose, call, flash, lockAll }) 
     {data.review.active ? <>
       <div style={{ display: "flex", gap: 6 }}><input readOnly value={data.review.url} onFocus={(e) => e.target.select()} style={{ flex: 1, padding: 8, border: `1px solid ${LINE}`, borderRadius: 8, fontSize: 12 }} /><button style={btn()} onClick={() => copy(data.review.url)}>Copy</button><button style={btn("ghost")} onClick={() => toggleReview(false)}>Turn off</button></div>
       <p style={{ fontSize: 12, color: SOFT, margin: "6px 0" }}>Anyone with this link can view rosters (names, positions and tier only) and leave comments or approve a team. Turn it off when you are done.</p>
-      {teams.map((t) => <div key={t.id} style={{ fontSize: 13 }}>{(data.review.approvals[t.id] || []).length ? "✅" : "⬜"} {t.name}{(data.review.approvals[t.id] || []).length ? ` — approved by ${data.review.approvals[t.id].join(", ")}` : ""}</div>)}
+      {data.review.moves_since_approval > 0 && <div style={{ fontSize: 13, background: "#FEF3C7", color: "#92400E", borderRadius: 8, padding: "6px 10px", margin: "6px 0" }}><b>{data.review.moves_since_approval} roster change{data.review.moves_since_approval === 1 ? "" : "s"} since the latest approval.</b> Approvals given before a change no longer count. Ask reviewers to look again.</div>}
+      {approvalRows(data.review, teams).map(({ team, fresh, stale }) => <div key={team.id} style={{ fontSize: 13 }}>{fresh.length ? "✅" : stale.length ? "⚠️" : "⬜"} {team.name}{fresh.length ? ` — approved by ${fresh.join(", ")}` : ""}{stale.length ? ` — out of date: ${stale.join(", ")} approved before the rosters changed` : ""}</div>)}
       {data.review.comments.length > 0 && <div style={{ marginTop: 8 }}>{data.review.comments.map((c) => <div key={c.id} style={{ fontSize: 13, background: PAPER, borderRadius: 8, padding: "6px 10px", marginBottom: 4 }}><b>{c.name}</b>{c.team_id ? ` on ${teams.find((t) => t.id === c.team_id)?.name || "a team"}` : ""}: {c.text}</div>)}</div>}
     </> : <button style={btn()} disabled={readOnly} onClick={() => toggleReview(true)}>Create review link</button>}
     {published && data.published.url && <><h4 style={{ margin: "16px 0 6px", fontFamily: F_HEAD }}>Public roster page</h4>
       <div style={{ display: "flex", gap: 6 }}><input readOnly value={data.published.url} onFocus={(e) => e.target.select()} style={{ flex: 1, padding: 8, border: `1px solid ${LINE}`, borderRadius: 8, fontSize: 12 }} /><button style={btn()} onClick={() => copy(data.published.url)}>Copy</button></div></>}
     <h4 style={{ margin: "16px 0 6px", fontFamily: F_HEAD }}>Who will be emailed (dry run)</h4>
-    <p style={{ fontSize: 12, color: SOFT, margin: "0 0 6px" }}>Shows each player who would be told their team, and anyone who would be skipped. Nothing is sent.</p>
+    <p style={{ fontSize: 12, color: SOFT, margin: "0 0 6px" }}>Shows each player who would be told their team, and anyone who would be skipped. Nothing is sent. Publishing sends these emails from this site (the plugin), separate from Constant Contact.</p>
     <button style={btn()} onClick={preview}>Preview emails</button>
     {pv && <div style={{ marginTop: 8, fontSize: 13 }}>
       <div><b>{pv.will_send}</b> would be emailed, <b>{pv.will_skip}</b> skipped.</div>
       {pv.sample_subject && <div style={{ background: PAPER, borderRadius: 8, padding: "6px 10px", margin: "6px 0" }}><b>Subject:</b> {pv.sample_subject}<br /><span style={{ color: MUTED }}>{pv.sample_body}</span></div>}
       {pv.skipped.length > 0 && <div style={{ color: "#92400E" }}>Skipped: {pv.skipped.map((x) => `${x.name} (${x.reason})`).join("; ")}</div>}
-      <details style={{ marginTop: 4 }}><summary style={{ cursor: "pointer" }}>Show recipients</summary><div style={{ maxHeight: 160, overflowY: "auto", fontSize: 12 }}>{pv.recipients.map((x, i) => <div key={i}>{x.name} <span style={{ color: SOFT }}>→ {x.team} · {x.to}</span></div>)}</div></details>
+      <details style={{ marginTop: 4 }}><summary style={{ cursor: "pointer" }}>Show recipients by team</summary><div style={{ maxHeight: 220, overflowY: "auto", fontSize: 12 }}>{Object.entries(pv.recipients.reduce((m, x) => { (m[x.team] = m[x.team] || []).push(x); return m; }, {})).map(([tm, list]) => <div key={tm} style={{ marginTop: 4 }}><b>{tm}</b> <span style={{ color: SOFT }}>({list.length})</span>{list.map((x, i) => <div key={i}>{x.name} <span style={{ color: SOFT }}>· {x.to}</span></div>)}</div>)}{pv.will_send > pv.recipients.length && <div style={{ color: SOFT, marginTop: 4 }}>Showing the first {pv.recipients.length} of {pv.will_send}.</div>}</div></details>
     </div>}
     <h4 style={{ margin: "16px 0 6px", fontFamily: F_HEAD }}>SportsPress check (dry run)</h4>
     <p style={{ fontSize: 12, color: SOFT, margin: "0 0 6px" }}>Shows which teams and players already exist in SportsPress. Nothing is created or changed.</p>

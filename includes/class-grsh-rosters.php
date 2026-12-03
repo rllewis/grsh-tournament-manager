@@ -143,6 +143,7 @@ class GRSH_Rosters {
                         if ( isset( $d[ $k ] ) ) { $cfg[ $k ] = (int) $d[ $k ]; }
                     }
                     if ( ! empty( $d['label'] ) ) { $cfg['label'] = (string) $d['label']; }
+                    if ( isset( $d['format'] ) && in_array( $d['format'], [ 'draft', 'teams', 'both' ], true ) ) { $cfg['format'] = (string) $d['format']; }
                 }
             }
         }
@@ -355,7 +356,7 @@ class GRSH_Rosters {
             $pool = count( self::pool( $sid, $key ) );
             $a    = $assigned[ $key ] ?? 0;
             $tot  = $a + $pool;
-            $out[] = [ 'key' => $key, 'label' => $cfg['label'], 'teams' => $teams[ $key ] ?? 0,
+            $out[] = [ 'key' => $key, 'label' => $cfg['label'], 'format' => (string) ( $cfg['format'] ?? 'both' ), 'teams' => $teams[ $key ] ?? 0,
                        'assigned' => $a, 'total' => $tot, 'pct' => $tot > 0 ? (int) round( $a / $tot * 100 ) : 0 ];
         }
         return $out;
@@ -620,9 +621,22 @@ class GRSH_Rosters {
         $locked_all = $teams && ! array_filter( $teams, function ( $t ) { return ! $t['locked']; } );
         $stage = $meta['published_at'] ? 'published' : ( $locked_all ? 'locked' : ( $meta['review_key'] ? 'review' : 'draft' ) );
 
-        $approvals = [];
+        // An approval only counts while no roster change has happened since it was given (clock-free: compares audit row ids).
+        $change_ids   = self::roster_change_ids( $div );
+        $latest_chg   = $change_ids ? (int) $change_ids[0] : 0;
+        $approvals    = [];
+        $stale        = [];
+        $newest_appr  = 0;
         foreach ( $fb as $f ) {
-            if ( $f['action'] === 'approve' && $f['team_id'] ) { $approvals[ (int) $f['team_id'] ][] = $f['name']; }
+            if ( $f['action'] !== 'approve' || ! $f['team_id'] ) { continue; }
+            $rv = isset( $f['rv'] ) ? (int) $f['rv'] : null;   // older approvals have no marker: keep them counting
+            if ( $rv !== null && $rv < $latest_chg ) { $stale[ (int) $f['team_id'] ][] = $f['name']; }
+            else { $approvals[ (int) $f['team_id'] ][] = $f['name']; }
+            if ( $rv !== null ) { $newest_appr = max( $newest_appr, $rv ); }
+        }
+        $moves_since = 0;
+        if ( $stale ) {
+            foreach ( $change_ids as $cid ) { if ( (int) $cid > $newest_appr ) { $moves_since++; } }
         }
 
         return [
@@ -638,7 +652,7 @@ class GRSH_Rosters {
             'stage' => $stage,
             'gate' => self::gate( $cfg, $teams, $pool, $pins, $meta, $fb ),
             'review' => [ 'active' => (bool) $meta['review_key'], 'url' => $meta['review_key'] ? add_query_arg( 'grsh_roster_review', $meta['review_key'], home_url( '/' ) ) : '',
-                          'approvals' => $approvals, 'comments' => array_values( array_filter( $fb, function ( $f ) { return $f['action'] === 'comment'; } ) ) ],
+                          'approvals' => $approvals, 'stale' => $stale, 'moves_since_approval' => $moves_since, 'comments' => array_values( array_filter( $fb, function ( $f ) { return $f['action'] === 'comment'; } ) ) ],
             'changes_since_publish' => $meta['published_at'] ? self::changes_since( $div, (string) $meta['published_at'] ) : 0,
             'published' => [ 'at' => $meta['published_at'], 'url' => $meta['pub_key'] ? add_query_arg( 'grsh_roster_pub', $meta['pub_key'], home_url( '/' ) ) : '', 'result' => $meta['publish_result'] ],
         ];
@@ -1087,7 +1101,8 @@ class GRSH_Rosters {
         if ( $action === 'approve' ) {
             $fb = array_values( array_filter( $fb, function ( $f ) use ( $tid, $name ) { return ! ( $f['action'] === 'approve' && (int) $f['team_id'] === $tid && strtolower( $f['name'] ) === strtolower( $name ) ); } ) );
         }
-        $fb[] = [ 'id' => bin2hex( random_bytes( 4 ) ), 'team_id' => $tid, 'action' => $action, 'name' => $name, 'text' => $text, 'at' => current_time( 'mysql' ) ];
+        $fb[] = [ 'id' => bin2hex( random_bytes( 4 ) ), 'team_id' => $tid, 'action' => $action, 'name' => $name, 'text' => $text, 'at' => current_time( 'mysql' ),
+                  'rv' => $action === 'approve' ? (int) ( self::roster_change_ids( $div )[0] ?? 0 ) : null ];
         $fb = array_slice( $fb, -self::MAX_FB );
         update_option( self::FB_OPT . $div, $fb, false );
         self::audit( 'roster_review_feedback', $tid ?: null, [ 'division' => $div, 'action' => $action, 'by' => $name ] );
@@ -1166,6 +1181,15 @@ class GRSH_Rosters {
             if ( (string) $r['created_at'] > $published_at && $r['action'] === 'roster_moves' ) { $n++; }
         }
         return $n;
+    }
+
+    /** Audit row ids (newest first) of changes that alter who is on which team. Used to tell whether an approval is still current. */
+    private static function roster_change_ids( string $div ): array {
+        $ids = [];
+        foreach ( self::activity_rows( $div, 300 ) as $r ) {
+            if ( in_array( $r['action'], [ 'roster_moves', 'roster_team_created', 'roster_team_deleted' ], true ) ) { $ids[] = (int) $r['id']; }
+        }
+        return $ids;
     }
 
     public static function activity( WP_REST_Request $request ): WP_REST_Response {
