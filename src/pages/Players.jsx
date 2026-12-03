@@ -1615,7 +1615,11 @@ function SectionNav({ current }) {
         showToast(`⚠ ${msg}`); return false;
       }
       let saved={}; try{ saved=await res.json(); }catch{}
-      merge(saved&&typeof saved==="object"?saved:{});
+      saved=saved&&typeof saved==="object"?saved:{};
+      // An old copy of the PHP ignores age/division/position and still answers 200. Only call it saved if the server echoed the value back.
+      const notSaved=Object.keys(patch).filter(k=>String(saved[k]??"")!==String(patch[k]));
+      if(notSaved.length){ showToast("⚠ The server did not save that. Upload the latest plugin PHP files, then try again."); return false; }
+      merge(saved);
       showToast("✓ Saved");
       return true;
     }catch{ showToast("⚠ Could not save. Check your connection."); return false; }
