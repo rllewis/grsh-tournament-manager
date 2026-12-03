@@ -3,7 +3,7 @@ import { normalizeDivisions, applyDivisions, capacityView, offListCount } from "
 import { playerTimeline, divisionHealth, recipientEmails, invitedNotOpened, unpaidForDays } from "../lib/playerInsights";
 import { computeScore, formatReturningBadge } from "../lib/playerScoring";
 import CommitteeAdjustmentEditor from "../components/CommitteeAdjustmentEditor";
-import { isWarn, needsInfo, ageBad, warnReasons, nlSearch, nlExplain } from "../lib/playerSearch";
+import { isWarn, needsInfo, ageBad, warnReasons, nlSearch, nlExplain, positionsOf } from "../lib/playerSearch";
 
 const API   = window.grshConfig?.apiUrl || "/wp-json/grsh/v1";
 const NONCE = window.grshConfig?.nonce  || "";
@@ -14,7 +14,7 @@ const IS_LIVE = !!window.grshConfig?.apiUrl;
 const MOCK_PLAYERS = [
   { id:1,  first_name:"Chris",  last_name:"Fontaine",  email:"c.fontaine@email.com",  phone:"+19165550101", age:48, position:"winger",     skill_tier_reported:"R1", skill_tier_assigned:null,  division_requested:"gold_open", player_type:"primary", payment_status:"paid",    status:"approved",       sandbagging_flag:false, jersey_size:"L",      years_experience:12, committee_score_adjustment:0,  notes:"",                       returning_seasons:[2025,2024], history_seasons:2, comms:["Payment receipt sent · May 1"] },
   { id:2,  first_name:"Sarah",  last_name:"Mitchell",  email:"s.mitchell@email.com",  phone:"+19165550102", age:46, position:"defenseman", skill_tier_reported:"B3", skill_tier_assigned:null,  division_requested:"45a",       player_type:"primary", payment_status:"paid",    status:"approved",       sandbagging_flag:false, jersey_size:"M",      years_experience:18, committee_score_adjustment:0,  notes:"",                       returning_seasons:[2026,2025,2024], history_seasons:3, comms:[] },
-  { id:3,  first_name:"Tom",    last_name:"Breslin",   email:"t.breslin@email.com",   phone:"+19165550103", age:52, position:null,         skill_tier_reported:"R2", skill_tier_assigned:null,  division_requested:"senior_b",  player_type:"sub",     payment_status:"waived",  status:"approved",       sandbagging_flag:false, jersey_size:"XL",     years_experience:5,  committee_score_adjustment:0,  notes:"",                       returning_seasons:[], history_seasons:0, comms:[] },
+  { id:3,  first_name:"Tom",    last_name:"Breslin",   email:"t.breslin@email.com",   phone:"+19165550103", age:52, position:null, sub_positions:["center","winger"], skill_tier_reported:"R2", skill_tier_assigned:null,  division_requested:"senior_b",  player_type:"sub",     payment_status:"waived",  status:"approved",       sandbagging_flag:false, jersey_size:"XL",     years_experience:5,  committee_score_adjustment:0,  notes:"",                       returning_seasons:[], history_seasons:0, comms:[] },
   { id:4,  first_name:"Janet",  last_name:"Ruiz",      email:"j.ruiz@email.com",      phone:"+19165550104", age:51, position:"goaltender", skill_tier_reported:"C1", skill_tier_assigned:null,  division_requested:"senior_c",  player_type:"primary", payment_status:"pending", status:"registered",     sandbagging_flag:false, jersey_size:"Goalie", years_experience:8,  committee_score_adjustment:0,  notes:"",                       returning_seasons:[2025], history_seasons:1, comms:["Payment reminder sent · May 20"] },
   { id:5,  first_name:"Paul",   last_name:"Nguyen",    email:"p.nguyen@email.com",    phone:"+19165550105", age:44, position:"center",     skill_tier_reported:"R1", skill_tier_assigned:null,  division_requested:"gold_open", player_type:"primary", payment_status:"paid",    status:"approved",       sandbagging_flag:false, jersey_size:"M",      years_experience:10, committee_score_adjustment:0,  notes:"",                       returning_seasons:[2026], history_seasons:1, comms:[] },
   { id:6,  first_name:"Mike",   last_name:"Hartley",   email:"m.hartley@email.com",   phone:"+19165550106", age:49, position:"winger",     skill_tier_reported:"A2", skill_tier_assigned:null,  division_requested:"senior_c",  player_type:"primary", payment_status:"paid",    status:"approved",       sandbagging_flag:true,  jersey_size:"L",      years_experience:22, committee_score_adjustment:0,  notes:"Prior div Gold Open",    returning_seasons:[2026,2025,2024], history_seasons:3, comms:[] },
@@ -913,7 +913,7 @@ function FillMissingInfo({ player, onFix }) {
   const needAge = player.registered_this_season!==false && !player.age;
   const needDiv = !player.division_requested;
   const isSubP = player.player_type==="sub";
-  const needPos = !player.position;   // subs can be given one too; it is optional for them
+  const needPos = positionsOf(player).length===0;   // subs can be given one too; it is optional for them
   const [age,setAge]=useState("");
   const [div,setDiv]=useState("");
   const [pos,setPos]=useState("");
@@ -958,7 +958,7 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove, invite, o
   const score=computeScore(player.skill_tier_reported,player.years_experience,player.committee_score_adjustment);
   const initials=`${player.first_name[0]}${player.last_name[0]}`;
   const tc=TIER_COLOR(tier);
-  const missingFields=[(!player.position&&player.player_type!=="sub")&&"Position",!player.division_requested&&"Division",(player.registered_this_season!==false&&!player.payment_status)&&"Payment",(player.registered_this_season!==false&&!player.age)&&"Age"].filter(Boolean);
+  const missingFields=[(positionsOf(player).length===0&&player.player_type!=="sub")&&"Position",!player.division_requested&&"Division",(player.registered_this_season!==false&&!player.payment_status)&&"Payment",(player.registered_this_season!==false&&!player.age)&&"Age"].filter(Boolean);
   const handleClose=()=>{ if(isDirty&&!window.confirm("Discard unsaved changes?")) return; onClose(); };
   const handleSave=()=>{ onSave({...player,skill_tier_assigned:tier,notes,status}); setIsDirty(false); };
   const handleTierChange=(t)=>{ setUndoTier(tier); markDirty(setTier)(t); };
@@ -1043,9 +1043,9 @@ function PlayerDrawer({ player, onClose, onSave, allPlayers, onRemove, invite, o
               <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>Self-reported tier</div>
               <Pill {...TIER_COLOR(player.skill_tier_reported)}>{player.skill_tier_reported}</Pill>
             </div>}
-            {player.position&&<div>
+            {positionsOf(player).length>0&&<div>
               <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>Position</div>
-              <Pill {...POSITION_COLOR[player.position]}>{POSITION_LABEL[player.position]}</Pill>
+              <div style={{ display:"flex",gap:4,flexWrap:"wrap" }}>{positionsOf(player).map(x=><Pill key={x} {...POSITION_COLOR[x]}>{POSITION_LABEL[x]}</Pill>)}</div>
             </div>}
             {player.division_requested&&<div>
               <div style={{ fontFamily:"'DM Mono',monospace",fontSize:11,color:"#5B6270",textTransform:"uppercase",letterSpacing:".06em",marginBottom:3 }}>Division</div>
@@ -1716,7 +1716,7 @@ function SectionNav({ current }) {
   // Export CSV
   const exportCSV=()=>{ logExport("csv_export",filtered);
     const rows=[["Last","First","Email","Phone","Division","Position","Tier","Score","Age","Type","Payment","Status","Jersey"],
-      ...filtered.map(p=>[p.last_name,p.first_name,p.email,p.phone||"",DIVISION_LABEL[p.division_requested]||"",POSITION_LABEL[p.position]||"",p.skill_tier_assigned||p.skill_tier_reported,computeScore(p.skill_tier_reported,p.years_experience,p.committee_score_adjustment).toFixed(1),p.age,p.player_type,p.payment_status,p.status,p.jersey_size||""])];
+      ...filtered.map(p=>[p.last_name,p.first_name,p.email,p.phone||"",DIVISION_LABEL[p.division_requested]||"",positionsOf(p).map(x=>POSITION_LABEL[x]).join(" / "),p.skill_tier_assigned||p.skill_tier_reported,computeScore(p.skill_tier_reported,p.years_experience,p.committee_score_adjustment).toFixed(1),p.age,p.player_type,p.payment_status,p.status,p.jersey_size||""])];
     // Quote every cell, double any quotes, and defuse cells that start with = + - @ (spreadsheet formula injection from registrant-typed text).
     const esc=(c)=>{ let v=String(c??""); if(/^[=+\-@\t\r]/.test(v)) v="'"+v; return `"${v.replace(/"/g,'""')}"`; };
     const csv=rows.map(r=>r.map(esc).join(",")).join("\n");
@@ -1731,8 +1731,8 @@ function SectionNav({ current }) {
   const SortIcon=({k})=><span style={{ marginLeft:3,opacity:sortKey===k?1:0.25,fontSize:11 }}>{sortKey===k?(sortDir==="asc"?"↑":"↓"):"↕"}</span>;
   // Counts beside each filter option ("45A (12)"), worked out inside the current scope.
   const inScope=players.filter(x=>funnel?renewStage(x,invites)===funnel:scope==="registered"?x.registered_this_season!==false:scope==="returning"?x.registered_this_season===false:true);
-  const tally=(fn)=>inScope.reduce((a,p)=>{ const k=fn(p); if(k) a[k]=(a[k]||0)+1; return a; },{});
-  const cnt={ div:tally(p=>p.division_requested), pos:tally(p=>p.position), status:tally(p=>p.status), pay:tally(p=>p.payment_status), type:tally(p=>p.player_type) };  const ALL_COLS=[{k:"player",l:"Player"},{k:"division",l:"Division"},{k:"position",l:"Position"},{k:"tier",l:"Tier"},{k:"score",l:"Score"},{k:"age",l:"Age"},{k:"type",l:"Type"},{k:"payment",l:"Payment"},{k:"status",l:"Status"}];
+  const tally=(fn)=>inScope.reduce((a,p)=>{ const v=fn(p); (Array.isArray(v)?v:[v]).forEach(k=>{ if(k) a[k]=(a[k]||0)+1; }); return a; },{});
+  const cnt={ div:tally(p=>p.division_requested), pos:tally(p=>positionsOf(p)), status:tally(p=>p.status), pay:tally(p=>p.payment_status), type:tally(p=>p.player_type) };  const ALL_COLS=[{k:"player",l:"Player"},{k:"division",l:"Division"},{k:"position",l:"Position"},{k:"tier",l:"Tier"},{k:"score",l:"Score"},{k:"age",l:"Age"},{k:"type",l:"Type"},{k:"payment",l:"Payment"},{k:"status",l:"Status"}];
 
   return (
     <div className="p-root" style={{ background:"#F6F5F0",minHeight:"100vh" }}>
@@ -2160,7 +2160,7 @@ function SectionNav({ current }) {
                   const tier=p.skill_tier_assigned||p.skill_tier_reported;
                   const tc=TIER_COLOR(tier);
                   const dc=divColor(p.division_requested);
-                  const pc=p.position?POSITION_COLOR[p.position]:null;
+                  const pos=positionsOf(p);
                   const payc=PAYMENT_COLOR[p.payment_status]||{};
                   const sc=STATUS_COLOR[p.status]||{};
                   const isSelected=selected?.id===p.id;
@@ -2214,7 +2214,7 @@ function SectionNav({ current }) {
                       </td>}
 
                       {visibleCols.includes("position")&&<td style={TD}>
-                        {pc?<Pill {...pc} small>{POSITION_LABEL[p.position]}</Pill>:<span style={{ color:"#5B6270",fontSize:12 }}>—</span>}
+                        {pos.length?<div style={{ display:"flex",gap:4,flexWrap:"wrap" }} title={!p.position?"Positions this sub can play (from the form)":undefined}>{pos.map(x=><Pill key={x} {...POSITION_COLOR[x]} small>{POSITION_LABEL[x]}</Pill>)}</div>:<span style={{ color:"#5B6270",fontSize:12 }}>—</span>}
                       </td>}
 
                       {/* #15 inline tier edit */}

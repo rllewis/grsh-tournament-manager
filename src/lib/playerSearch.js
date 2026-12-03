@@ -7,11 +7,14 @@ export const isRegistered = (p) => p.registered_this_season !== false;
 
 export const isSub = (p) => p.player_type === "sub";
 
+/** Positions to show for a player: the single saved position, else the list a sub ticked on the form. */
+export const positionsOf = (p) => (p.position ? [p.position] : Array.isArray(p.sub_positions) ? p.sub_positions : []);
+
 /** What is blank on a current-season registrant. Subs are never asked for a position: the form hides it for them. */
 export const missingInfo = (p) => {
   if (!isRegistered(p)) return [];
   const out = [];
-  if (!p.position && !isSub(p)) out.push("position");
+  if (positionsOf(p).length === 0 && !isSub(p)) out.push("position");
   if (!p.division_requested) out.push("division");
   if (!p.age) out.push("age");
   return out;
@@ -51,10 +54,10 @@ export const NL_PATTERNS = [
   { re: /senior\s+b\b/i, label: () => "Senior B", test: (_, p) => p.division_requested === "senior_b" },
   { re: /senior\s+c\b/i, label: () => "Senior C", test: (_, p) => p.division_requested === "senior_c" },
   { re: /\bwomen'?s?\b/i, label: () => "Women's", test: (_, p) => p.division_requested === "womens" },
-  { re: /\bwingers?\b/i, label: () => "Winger", test: (_, p) => p.position === "winger" },
-  { re: /\bdefen/i, label: () => "Defense", test: (_, p) => p.position === "defenseman" },
-  { re: /\bcenters?\b/i, label: () => "Center", test: (_, p) => p.position === "center" },
-  { re: /\bgoalies?\b|\bgoaltenders?\b/i, label: () => "Goalie", test: (_, p) => p.position === "goaltender" },
+  { re: /\bwingers?\b/i, label: () => "Winger", test: (_, p) => positionsOf(p).includes("winger") },
+  { re: /\bdefen/i, label: () => "Defense", test: (_, p) => positionsOf(p).includes("defenseman") },
+  { re: /\bcenters?\b/i, label: () => "Center", test: (_, p) => positionsOf(p).includes("center") },
+  { re: /\bgoalies?\b|\bgoaltenders?\b/i, label: () => "Goalie", test: (_, p) => positionsOf(p).includes("goaltender") },
   { re: /\bsandbag/i, label: () => "Sandbagging flag", test: (_, p) => !!p.sandbagging_flag },
   { re: /\bwarnings?\b/i, label: () => "Any warning", test: (_, p) => isWarn(p) },
   { re: /\bnot\s+approved\b/i, label: () => "Not approved", test: (_, p) => p.status !== "approved" },

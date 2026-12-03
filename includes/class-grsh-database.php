@@ -24,7 +24,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class GRSH_Database {
 
-    const DB_VERSION     = '1.4.0';
+    const DB_VERSION     = '1.5.0';
     const DB_VERSION_KEY = 'grsh_db_version';
 
     /**
@@ -60,6 +60,14 @@ class GRSH_Database {
 
         global $wpdb;
         self::create_tables();
+
+        // 1.5.0: positions a sub ticked on the form (field 94, a checkbox).
+        // wp_grsh_players.position holds one value, so a sub's list lives here.
+        self::add_column_if_missing(
+            "{$wpdb->prefix}grsh_availability", 'positions',
+            "ALTER TABLE {$wpdb->prefix}grsh_availability
+             ADD COLUMN positions JSON DEFAULT NULL AFTER division_eligibility"
+        );
 
         // dbDelta's diff logic for EXISTING tables is unreliable and can
         // silently skip adding a column — confirmed in production: it
@@ -390,6 +398,8 @@ class GRSH_Database {
                 late_game_available TINYINT(1) DEFAULT NULL,
                 division_eligibility JSON DEFAULT NULL
                                     COMMENT 'e.g. [\"gold_open\",\"senior_b\"]',
+                positions           JSON DEFAULT NULL
+                                    COMMENT 'Sub positions e.g. [\"center\",\"winger\"]',
 
                 -- Activation tracking
                 times_activated     SMALLINT UNSIGNED NOT NULL DEFAULT 0,

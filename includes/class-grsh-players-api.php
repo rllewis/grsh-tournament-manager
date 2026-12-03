@@ -398,10 +398,42 @@ class GRSH_Players {
     // GET /grsh/v1/players
     // -------------------------------------------------------------------------
 
+    /**
+     * SQL fragment for the positions a sub ticked on the form (availability.positions, DB 1.5.0).
+     * Falls back to NULL when the column is not there yet so the Players page never breaks mid-upgrade.
+     */
+    private static function decode_positions( $raw ): array {
+        if ( ! is_string( $raw ) || $raw === '' ) {
+            return [];
+        }
+        $list = json_decode( $raw, true );
+        if ( ! is_array( $list ) ) {
+            return [];
+        }
+        $ok = [ 'defenseman', 'center', 'winger', 'goaltender' ];
+        return array_values( array_intersect( $ok, array_map( 'strval', $list ) ) );
+    }
+
+    private static function sub_positions_sql(): string {
+        global $wpdb;
+        static $has_col = null;
+        if ( $has_col === null ) {
+            $has_col = (bool) $wpdb->get_var( $wpdb->prepare(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = 'positions'",
+                DB_NAME, "{$wpdb->prefix}grsh_availability"
+            ) );
+        }
+        return $has_col
+            ? "( SELECT av.positions FROM {$wpdb->prefix}grsh_availability av WHERE av.registration_id = r.id LIMIT 1 ) AS sub_positions,"
+            : 'NULL AS sub_positions,';
+    }
+
     public static function get_players( WP_REST_Request $request ): WP_REST_Response {
         global $wpdb;
 
         $season_id = self::get_season_id();
+        $sub_positions_sql = self::sub_positions_sql();
 
         $rows = $wpdb->get_results( $wpdb->prepare(
             "SELECT
@@ -424,6 +456,7 @@ class GRSH_Players {
                 p.sandbagging_flag,
                 p.notes,
                 p.created_at,
+                {$sub_positions_sql}
                 r.id            AS registration_id,
                 r.player_type,
                 r.division_requested,
@@ -562,7 +595,7 @@ class GRSH_Players {
 
         // Return the updated player record.
         $updated = $wpdb->get_row( $wpdb->prepare(
-            "SELECT p.*, r.age, r.player_type, r.division_requested, r.division_assigned,
+            "SELECT p.*, r.age, " . self::sub_positions_sql() . " r.player_type, r.division_requested, r.division_assigned,
                     r.payment_status, r.payment_method, r.amount_paid,
                     r.status, r.committee_notes, r.id AS registration_id,
                     r.created_at AS registered_at
@@ -634,6 +667,8 @@ class GRSH_Players {
             'email'                => $row['email']                ?? '',
             'phone'                => $row['phone']                ?? '',
             'position'             => $row['position']             ?: null,
+            // Subs tick several positions on the form; stored as a JSON list on their availability row.
+            'sub_positions'        => self::decode_positions( $row['sub_positions'] ?? null ),
             'skill_tier_reported'  => $row['skill_tier_reported']  ?? '',
             'skill_tier_assigned'  => $row['skill_tier_assigned']  ?: null,
             'current_league'       => $row['current_league']       ?? '',

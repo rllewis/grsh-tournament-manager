@@ -121,13 +121,13 @@ const setVal = async (el, v) => {
 };
 const openRow = async (re) => { const r = [...document.querySelectorAll("tr.prow")].find((x) => re.test(x.textContent)); if (r) { await click(r); await flush(); } return !!r; };
 const fixer = () => document.querySelector('[data-testid="fill-missing-info"]');
+const breslinRow = [...document.querySelectorAll("tr.prow")].find((x) => /Breslin/.test(x.textContent));
+t("a sub's ticked positions show in the list", () => {
+  assert(breslinRow, "no Breslin row");
+  assert(/Center/.test(breslinRow.textContent) && /Winger/.test(breslinRow.textContent), "sub positions not listed: " + (breslinRow && breslinRow.textContent.slice(0, 120)));
+});
 if (await openRow(/Breslin/)) {
-  t("a sub with only a blank position gets just an optional position field", () => {
-    assert(fixer(), "no box for sub position");
-    assert(fixer().querySelector('select[aria-label="Position"]'), "no position select");
-    assert(!fixer().querySelector('input[aria-label="Age"]') && !fixer().querySelector('select[aria-label="Division"]'), "asked for fields that are filled");
-    assert(/optional/i.test(fixer().textContent), "not marked optional");
-  });
+  t("a sub who ticked positions is not asked for one", () => assert(!fixer(), "box shown although positions exist"));
 }
 if (await openRow(/Kowalski/)) {
   t("a complete primary player gets no box", () => assert(!fixer(), "box shown for complete player"));

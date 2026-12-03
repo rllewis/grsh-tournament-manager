@@ -21,6 +21,13 @@ eq(E.missingInfo(P(12, { player_type: "sub", position: null, division_requested:
 eq(E.missingInfo(P(13, { position: null, division_requested: null, age: null })), ["position", "division", "age"], "primary players are asked for all three");
 eq(E.missingInfo(P(14, { registered_this_season: false, position: null, age: null })), [], "returning players are not asked");
 
+console.log("sub positions");
+eq(E.positionsOf(P(20, { position: "winger" })), ["winger"], "a saved position wins");
+eq(E.positionsOf(P(21, { player_type: "sub", position: null, sub_positions: ["center", "winger"] })), ["center", "winger"], "a sub's ticked list is used");
+eq(E.positionsOf(P(22, { position: null })), [], "nothing saved means empty");
+ok(!E.isWarn(P(23, { position: null, sub_positions: ["goaltender"] })), "a primary with a sub_positions list is not flagged for position");
+eq(ids(E.nlSearch("goalies", [P(24, { position: null, sub_positions: ["goaltender"] }), P(25, { position: "center" })])), [24], "smart search finds a sub who can play goalie");
+
 console.log("smart search: payment wording");
 const pool = [
   P(1, { payment_status: "paid" }),

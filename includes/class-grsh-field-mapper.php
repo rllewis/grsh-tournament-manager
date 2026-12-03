@@ -235,6 +235,16 @@ class GRSH_Field_Mapper {
                 // Returns: true | false
             ],
 
+            'positions' => [
+                'field_id'  => '94',
+                'table'     => self::TABLE_AVAILABILITY,
+                'column'    => 'positions',
+                'type'      => 'array',
+                'required'  => false,   // checkbox shown to subs only
+                'transform' => [ $this, 'transform_positions' ],
+                // Returns JSON array e.g. ["center","winger"], or null when nothing ticked
+            ],
+
             'division_eligibility' => [
                 'field_id'  => '88',
                 'table'     => self::TABLE_AVAILABILITY,
@@ -482,6 +492,29 @@ class GRSH_Field_Mapper {
         );
         $days = array_filter( $days );
         return wp_json_encode( array_values( $days ) );
+    }
+
+    /**
+     * Sub "Position(s) you can play" checkbox (field 94). WPForms joins ticked labels
+     * with newlines. Labels: Center, Defenseman, Winger, Goalie. Stored as slugs.
+     */
+    public function transform_positions( $raw ): ?string {
+        $map = [
+            'center'     => 'center',
+            'defenseman' => 'defenseman',
+            'defense'    => 'defenseman',
+            'winger'     => 'winger',
+            'goalie'     => 'goaltender',
+            'goaltender' => 'goaltender',
+        ];
+        $found = [];
+        foreach ( preg_split( '/[\r\n,]+/', (string) $raw ) as $label ) {
+            $key = strtolower( trim( $label ) );
+            if ( isset( $map[ $key ] ) && ! in_array( $map[ $key ], $found, true ) ) {
+                $found[] = $map[ $key ];
+            }
+        }
+        return $found ? wp_json_encode( $found ) : null;
     }
 
     public function transform_division_eligibility( $raw ): string {

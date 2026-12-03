@@ -168,7 +168,8 @@ class GRSH_Sync_Engine {
     public function rest_sync_all( WP_REST_Request $request ): WP_REST_Response {
 
         // Registrations imported before the age fix have no age. Refill them from the form entry.
-        $ages_filled = $this->backfill_missing_ages();
+        $ages_filled      = $this->backfill_missing_ages();
+        $positions_filled = $this->backfill_sub_positions();
 
         $entries = $this->get_unsynced_wpforms_entries();
 
@@ -180,6 +181,7 @@ class GRSH_Sync_Engine {
                 'skipped'  => 0,
                 'errors'   => [],
                 'ages_filled' => $ages_filled,
+                'positions_filled' => $positions_filled,
             ], 200 );
         }
 
@@ -209,7 +211,74 @@ class GRSH_Sync_Engine {
             'skipped'  => $skipped,
             'errors'   => $errors,
             'ages_filled' => $ages_filled,
+            'positions_filled' => $positions_filled,
         ], 200 );
+    }
+
+    /**
+     * Fill a sub's blank positions list from the original form entry (field 94, checkbox).
+     * Only touches availability rows where positions is NULL. Returns how many were filled.
+     */
+    private function backfill_sub_positions(): int {
+        global $wpdb;
+
+        $season_db_id = $this->get_season_db_id();
+        if ( ! $season_db_id ) {
+            return 0;
+        }
+
+        // Skipped quietly on a site whose database has not been upgraded to 1.5.0 yet.
+        $has_col = $wpdb->get_var( $wpdb->prepare(
+            "SELECT COUNT(*) FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = 'positions'",
+            DB_NAME, "{$wpdb->prefix}grsh_availability"
+        ) );
+        if ( ! $has_col ) {
+            return 0;
+        }
+
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            "SELECT a.id, r.wpforms_entry_id
+             FROM {$wpdb->prefix}grsh_availability a
+             JOIN {$wpdb->prefix}grsh_registrations r ON r.id = a.registration_id
+             WHERE a.season_id = %d
+               AND a.positions IS NULL
+               AND r.wpforms_entry_id IS NOT NULL",
+            $season_db_id
+        ) );
+
+        $filled = 0;
+        foreach ( (array) $rows as $row ) {
+            $raw = $wpdb->get_var( $wpdb->prepare(
+                "SELECT value FROM {$wpdb->prefix}wpforms_entry_fields
+                 WHERE entry_id = %d AND field_id = %d LIMIT 1",
+                (int) $row->wpforms_entry_id,
+                94
+            ) );
+            if ( $raw === null ) {
+                continue;
+            }
+            $json = $this->mapper->transform_positions( $raw );
+            if ( $json === null ) {
+                continue;
+            }
+            $ok = $wpdb->update(
+                "{$wpdb->prefix}grsh_availability",
+                [ 'positions' => $json ],
+                [ 'id' => (int) $row->id ],
+                [ '%s' ],
+                [ '%d' ]
+            );
+            if ( $ok ) {
+                $filled++;
+            }
+        }
+
+        if ( $filled > 0 ) {
+            $this->log_audit( 'positions_backfill', 'registration', 0, null, [ 'filled' => $filled ], 'Filled sub positions from WPForms entries.' );
+        }
+
+        return $filled;
     }
 
     /**
@@ -536,7 +605,7 @@ class GRSH_Sync_Engine {
                 $allowed_avail_cols = [
                     'player_id', 'season_id', 'registration_id',
                     'available_days', 'max_games_per_day', 'late_game_available',
-                    'division_eligibility', 'times_activated', 'last_activated_at',
+                    'division_eligibility', 'positions', 'times_activated', 'last_activated_at',
                 ];
                 $avail_data = array_intersect_key(
                     $avail_data,

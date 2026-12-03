@@ -93,6 +93,7 @@ function ResultStrip({ result, onDismiss, onRetry }) {
             : imported === 0 && skipped === 0 ? <b>{d.message || "Nothing new to import."}</b>
             : <b>{plural(imported, "registration")} added{skipped ? ` · ${skipped} skipped` : ""}.</b>}
           {(num(d.ages_filled) ?? 0) > 0 && <div style={{ marginTop: 4, color: INK }}>Also filled in {plural(num(d.ages_filled), "missing age")} from the form entries.</div>}
+          {(num(d.positions_filled) ?? 0) > 0 && <div style={{ marginTop: 4, color: INK }}>Also filled in positions for {plural(num(d.positions_filled), "sub")} from the form entries.</div>}
           {added.length > 0 && <div style={{ marginTop: 4, color: INK }}>Added: {added.map((r) => r.name).join(", ")}{imported > added.length ? ` and ${imported - added.length} more` : ""}</div>}
           {reasons.length > 0 && <ul style={{ margin: "6px 0 0", paddingLeft: 18, color: INK }}>{reasons.map((x) => <li key={x}>{x}</li>)}</ul>}
           {skipped > 0 && <div style={{ marginTop: 4, color: INK }}>Skipped entries stay under “New form entries” until the problem is fixed.</div>}
