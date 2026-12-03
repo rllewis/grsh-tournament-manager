@@ -166,4 +166,69 @@ console.log("v5: player locks");
   eq(E.lockSummary(un, [], [], new Map([[30, mk(30, "B")]])).onLockedTeams, 1, "players on a locked team are counted, not listed");
 }
 
-console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
+console.log("v6 helpers");
+{
+  const P = (id, tier, position, years = 5, pay = "paid") => ({ id, first_name: "F" + id, last_name: "L" + id, position, is_goalie: position === "goaltender", skill_tier_reported: tier, skill_tier_assigned: null, years_experience: years, payment_status: pay });
+  const c6 = { min_roster: 4, max_roster: 6, goalie_min: 1, goalie_max: 2 };
+  const A = { id: 1, name: "Alpha", locked: false, players: [P(1, "A2", "center", 10), P(2, "B1", "defenseman", 8)] };
+  const B = { id: 2, name: "Bravo", locked: false, players: [P(3, "R2", "winger", 2), P(4, "R3", "defenseman", 1)] };
+
+  eq(E.spreadText(E.teamStats([{ id: 1, players: [] }, { id: 2, players: [] }])), "–", "an empty board shows a dash, not 0.0");
+  ok(/^\d+\.\d$/.test(E.spreadText(E.teamStats([A, B]))), "spread text is a number once teams have players");
+  const bc = E.bandCounts(E.teamStats([A, B, { id: 3, players: [] }]), th); eq(bc.total, 2, "band counts skip empty teams");
+  eq(bc.balanced + bc.review + bc.rebalance, 2, "every counted team lands in a band");
+
+  eq(E.supplyCheck({ pool: [], teams: [], cfg: c6, planned: 0 }), null, "no team count known -> no supply check");
+  const s0 = E.supplyCheck({ pool: [], teams: [], cfg: c6, planned: 4 });
+  ok(s0.tone === "info" && s0.need === 16 && /No players/.test(s0.text), "nobody registered yet is an info line, not a warning");
+  const pool6 = [P(10, "B2", "goaltender"), P(11, "C1", "center", 5, "pending"), P(12, "C2", "winger")];
+  const s1 = E.supplyCheck({ pool: pool6, teams: [], cfg: c6, planned: 2 });
+  eq([s1.need, s1.have, s1.paid, s1.short, s1.goalies, s1.goalieNeed, s1.tone], [8, 3, 2, 5, 1, 2, "warn"], "supply: 3 players for 2 teams x 4 is 5 short, 1 of 2 goalies");
+  ok(/5 short/.test(s1.text) && /goalies 1 of 2/.test(s1.text), "supply text names the shortfall");
+  const s2 = E.supplyCheck({ pool: [P(10, "B2", "goaltender"), P(11, "C1", "center")], teams: [], cfg: { ...c6, min_roster: 2 }, planned: 1 });
+  ok(s2.tone === "ok" && /enough to fill/.test(s2.text), "enough players and goalies is ok");
+  eq(E.supplyCheck({ pool: [], teams: [A, B], cfg: c6, planned: 9 }).n, 2, "existing teams win over the planned count");
+
+  eq(E.readiness([{ level: "ok" }, { level: "warn" }, { level: "fail" }, { level: "ok" }]), { ok: 2, fail: 1, warn: 1, total: 4, pct: 50 }, "readiness counts green checks");
+  eq(E.readiness([]).pct, 0, "no checks -> 0%");
+
+  const pc = P(1, "A2", "center", 10, "paid"), pp = P(2, "B1", "winger", 5, "pending");
+  ok(E.playerMatches(pc, { pos: ["center"] }) && !E.playerMatches(pc, { pos: ["winger"] }), "position filter");
+  ok(E.playerMatches(pc, { pos: ["winger", "center"] }), "positions are multi-select");
+  ok(!E.playerMatches(pc, { unpaid: true }) && E.playerMatches(pp, { unpaid: true }), "unpaid-only filter");
+  ok(E.playerMatches(pc, { q: "L1" }) && E.playerMatches(pc, { q: "a2" }) && !E.playerMatches(pc, { q: "zz" }), "search matches name and tier");
+  ok(!E.hasFilter({}) && !E.hasFilter({ q: "  " }) && E.hasFilter({ pos: ["center"] }) && E.hasFilter({ unpaid: true }), "hasFilter");
+  eq(E.teamCode(0), "T1", "team codes start at T1");
+
+  const strong = P(20, "A1", "center", 12);
+  const dp = E.dropPreview([A, B], strong, 32, c6);
+  ok(dp.byTeam[2].delta > dp.byTeam[1].delta, "a strong player helps the weaker team more than the stronger one");
+  eq(dp.best, 2, "best drop is the weaker team");
+  const dpLocked = E.dropPreview([A, { ...B, locked: true }], strong, 32, c6);
+  ok(dpLocked.byTeam[2] === undefined, "locked teams get no preview");
+  const withG = { ...A, players: [...A.players, P(30, "B3", "goaltender")] };
+  const dg = E.dropPreview([withG, B], P(31, "R3", "goaltender"), 32, c6);
+  eq(dg.best, 2, "a goalie's best drop is the team without one");
+  ok(dg.byTeam[2].needsGoalie && !dg.byTeam[1].needsGoalie, "goalie need is flagged");
+  eq(E.dropPreview([A, B], A.players[0], 32, c6).byTeam[1].same, true, "dropping on their own team is marked as the same team");
+
+  const tm = [{ ...A, name: "Alpha" }, { ...B, name: "Bravo" }];
+  const noG = E.explainMove({ player: P(40, "B2", "goaltender"), from: null, to: 2 }, tm, c6);
+  ok(/no goalie yet/.test(noG), "goalie reason");
+  ok(/adds strength/.test(E.explainMove({ player: strong, from: null, to: 2 }, tm, c6)), "strong player to the weaker team adds strength");
+  ok(/evens it out/.test(E.explainMove({ player: P(41, "R3", "winger", 0), from: null, to: 1 }, tm, c6)), "weak player to the stronger team evens it out");
+  ok(/back to the pool/.test(E.explainMove({ player: strong, from: 1, to: null }, tm, c6)), "pool return is explained");
+  ok(/Fills an open spot on Solo/.test(E.explainMove({ player: P(42, "C1", "winger"), from: null, to: 9 }, [{ id: 9, name: "Solo", players: [P(43, "C1", "defenseman")] }], { ...c6, goalie_min: 0 })), "fallback reason");
+
+  const dv = [{ key: "gold", format: "teams", total: 0, teams: 0 }, { key: "45a", format: "both", total: 0, teams: 0 }, { key: "sb", format: "teams", total: 3, teams: 0 }, { key: "x" }];
+  eq(E.visibleDivisions(dv, "45a").shown.map((d) => d.key), ["45a", "sb", "x"], "team-only divisions with nothing to draft are hidden");
+  eq(E.visibleDivisions(dv, "45a").hidden.map((d) => d.key), ["gold"], "hidden list");
+  eq(E.visibleDivisions(dv, "gold").shown.map((d) => d.key), ["gold", "45a", "sb", "x"], "the open division always stays visible");
+  eq(E.visibleDivisions([{ key: "old" }], "").shown.length, 1, "an older server without a format shows everything");
+
+  const ar = E.approvalRows({ approvals: { 1: ["Ann"] }, stale: { 2: ["Bo"] } }, tm);
+  eq([ar[0].fresh, ar[0].stale, ar[1].fresh, ar[1].stale], [["Ann"], [], [], ["Bo"]], "approval rows split current and out-of-date approvals");
+  eq(E.approvalRows(null, tm)[0].fresh, [], "no review -> empty");
+}
+
+console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
